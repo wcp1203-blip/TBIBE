@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=70.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tbibe"
+version = "0.1.0"
+description = "Threshold Blind Identity-Based Encryption with Identity Authentication"
+authors = [{name = "TB-IBE Team"}]
+requires-python = ">=3.9"
+dependencies = [
+    "py_ecc>=6.0.0",  # BLS12-381 pairing, Type-3 curves
+    "cryptography>=38.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov>=4.0",
+]
+
+[tool.setuptools]
+packages = ["tbibe", "tbibe.pairing", "tbibe.primitives", "tbibe.protocols", "tbibe.entities", "tbibe.scheme", "tbibe.serialization"]
