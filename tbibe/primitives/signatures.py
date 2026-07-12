@@ -1,5 +1,5 @@
 """
-Signature scheme: pluggable abstraction and default implementation (Ed25519).
+Signature scheme: Ed25519
 
 This layer defines a SignatureScheme interface that higher layers use,
 without tying them to any specific algorithm.
