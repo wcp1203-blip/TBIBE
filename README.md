@@ -1,13 +1,19 @@
 # TB-IBE: Threshold Blind Identity-Based Encryption
 
-Implementation of "Threshold Blind Identity-Based Encryption with Identity Authentication" based on the research paper.
+Implementation of "Threshold Blind Identity-Based Encryption with Identity Authentication" based on the research paper, alongside implementations of alternative/comparative schemes (Emura et al. and Boneh-Boyen-Halevi).
+
+## Supported Schemes
+
+1. **TB-IBE (Primary)**: Threshold Blind Identity-Based Encryption with Identity Authentication. Supports blind signature-based certificate issuance by an ICA, threshold key issuance by $k$-out-of-$n$ KGCs, and secure decryption.
+2. **Emura et al.**: Section 5.1 Pairing-based scheme from TCS 2022, adapted with Type-3 curve support (BLS12-381) and signature-based authentication.
+3. **Boneh-Boyen-Halevi (BBH)**: A threshold variant of the Boneh-Boyen Identity-Based Encryption scheme with public share verifiability, adapted for Type-3 pairings.
 
 ## Architecture
 
 The implementation follows a **three-layer architecture** with strict dependency isolation:
 
 ### Layer 1: Primitives & Cryptography
-- **pairing/** - Type-3 pairing (BLS12-381) using py_ecc, hash-to-group, serialization
+- **pairing/** - Type-3 pairing (BLS12-381) using `py_ecc`, hash-to-group, serialization
 - **primitives/** - Signatures (Ed25519, pluggable), Shamir sharing, Lagrange utilities
 
 ### Layer 2: Protocols  
@@ -15,38 +21,65 @@ The implementation follows a **three-layer architecture** with strict dependency
 
 ### Layer 3: Application & Orchestration
 - **entities/** - Role wrappers: ICA, KGC, User (state management, protocol coordination)
-- **scheme/** - Encrypt/Decrypt top-level assembly
+- **scheme/** - Scheme implementations:
+  - `ibe.py`: Top-level assembly for TB-IBE (Encrypt/Decrypt)
+  - `bbh.py`: Boneh-Boyen-Halevi Threshold IBE implementation
+  - `emura.py`: Emura et al. IBE implementation
 
 ### Layer 0: Common
 - **config.py** - Global configuration, curve settings, domain separation
 - **types.py** - Shared immutable data types (PublicParams, Certificate, PartialKey, etc.)
+
+---
 
 ## Getting Started
 
 ### Installation
 
 ```bash
+# Set up virtual environment
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e .
-# or
+
+# Install requirements and package in editable mode
 python -m pip install -r requirements.txt
+python -m pip install -e .
 ```
 
 ### Running Tests
 
+Run all unit, integration, and adversarial tests via pytest:
+
 ```bash
-# Test pairing backend and cryptographic primitives
-.\.venv\Scripts\python.exe -m pytest tests/test_pairing.py -v
-
-# Test protocol flow (Setup, Certificate, Key Issuance, Reconstruction)
-.\.venv\Scripts\python.exe -m pytest tests/test_protocol.py -v
-
 # Run all tests
 .\.venv\Scripts\python.exe -m pytest tests/ -v
 ```
 
-## Usage Example
+Specifically:
+- **Pairing and Cryptographic Primitives**: `tests/test_pairing.py`
+- **Lagrange & Shamir secret sharing**: `tests/test_lagrange.py`
+- **TB-IBE Protocol flow**: `tests/test_protocol.py`
+- **TB-IBE Encryption & Decryption**: `tests/test_encrypt_decrypt.py`
+- **Adversarial & Consistency tests**: `tests/test_consistency.py`
+- **Emura et al. scheme**: `tests/test_emura.py`
+- **Boneh-Boyen-Halevi (BBH) scheme**: `tests/test_bbh.py`
+
+### Running Benchmarks
+
+Measure the performance of all three schemes across various $(n, k)$ threshold configurations:
+
+```bash
+# Run performance benchmarks
+.\.venv\Scripts\python.exe tests/run_benchmark.py
+```
+
+The benchmarks output execution times for core primitive operations and end-to-end steps (Setup, Cert/Keygen, Encrypt, Decrypt) in a structured summary, and save results to [benchmark_results.json](file:///c:/Users/User/ESORICS%202019/benchmark_results.json).
+
+---
+
+## Usage Examples
+
+### 1. TB-IBE Scheme
 
 ```python
 from tbibe.entities.wrapper import ICA, KGC, User
@@ -84,40 +117,80 @@ plaintext = decrypt(secret_key, ciphertext)
 assert plaintext == message
 ```
 
+### 2. BBH Scheme
+
+```python
+from tbibe.scheme import bbh
+
+# 1. Setup (n=5 KGCs, threshold k=3)
+PK, VK, SK = bbh.setup(n=5, k=3)
+identity = "alice@example.com"
+
+# 2. Key Share Generation for each KGC
+shares = {}
+for i in range(1, 6):
+    shares[i] = bbh.share_key_gen(i, SK[i], identity, PK, VK[i])
+    # Public verification of shares
+    assert bbh.share_verify(identity, shares[i], i, VK, PK) is True
+
+# 3. Combine k=3 shares to get decryption key
+selected_shares = {i: shares[i] for i in [1, 3, 5]}
+dID = bbh.combine(selected_shares, PK)
+
+# 4. Encrypt and Decrypt
+message = b"Secret message for Alice"
+ct = bbh.encrypt(PK, identity, message)
+assert bbh.validate_ct(identity, ct, PK) is True
+
+plaintext = bbh.decrypt(identity, dID, ct, PK)
+assert plaintext == message
+```
+
+### 3. Emura et al. Scheme
+
+```python
+from tbibe.scheme import emura
+
+# 1. Initialize KGC and ICA keypairs
+mpk, msk = emura.KGC_keygen()
+vk, ik = emura.ICA_keygen()
+
+# 2. ICA issues certificate and user-side trapdoor
+identity = "alice@example.com"
+cert, td = emura.ICA_cert(vk, ik, identity)
+
+# 3. KGC issues partial key after verifying certificate
+y2 = emura.issue_key(cert, mpk, msk, vk)
+
+# 4. User obtains the final decryption key
+sk_id = emura.obtain_key(y2, td, mpk)
+
+# 5. Encrypt and Decrypt
+message = b"Secret message for Alice"
+ct = emura.encrypt(mpk, identity, message)
+plaintext = emura.decrypt(sk_id, ct)
+assert plaintext == message
+```
+
+---
+
 ## Design Principles
 
 1. **Interface Isolation**: Each layer exposes only stable interfaces; internal implementation details are hidden.
 2. **Pluggability**: Signature scheme, DKG implementation, and other components can be swapped without API changes.
 3. **Type Safety**: All cross-layer communication uses immutable dataclasses (tbibe.types) as contracts.
-4. **Testability**: Each layer has independent tests; protocol tests compose layers without direct backend calls.
+4. **Testability**: Independent unit tests, boundary test cases, and adversarial validation are structured for each layer.
 
-## DKG Strategy
-
-- **First Cut (V0.1)**: Trusted-dealer adapter for rapid prototyping and testing.
-- **Future (V0.2+)**: Real DKG implementations (Feldman VSS, Pedersen, GJKR) can be added via the DKGProvider interface without changing upper-layer APIs.
+---
 
 ## Known Limitations
 
 - GT element serialization (Ciphertext.c2) is a placeholder; production will require proper serialization.
 - Session key derivation uses SHA-256 for simplicity; production should use HKDF.
-- Encryption uses XOR masking; production should use authenticated encryption.
+- Encryption uses XOR masking; production should use authenticated encryption (AEAD).
 - Verification key indexing in key_issue.py requires protocol-level clarification from the paper.
 
-## Testing Strategy
-
-### Coverage
-1. **Unit Tests** (test_pairing.py): Pairing properties, hash-to-group, codec round-trips.
-2. **Protocol Tests** (test_protocol.py): Setup flows, certificate issuance, key distribution, reconstruction.
-3. **Scheme Tests** (future): Encrypt/Decrypt correctness, ciphertext properties.
-4. **Adversarial Tests** (future): Forged partial keys, certificate tampering, Theorem 4 validation.
-
-### TODO
-- [ ] Lagrange interpolation correctness tests
-- [ ] Threshold boundary validation (|S| < k, |S| = k, |S| > k)
-- [ ] Encryption/decryption round-trip tests
-- [ ] Full end-to-end orchestration with multiple configurations
-- [ ] Adversarial partial key injection (Theorem 4)
-- [ ] Performance benchmarks for different (n, k) values
+---
 
 ## Project Structure
 
@@ -132,7 +205,7 @@ tbibe/
 │   └── codec.py              # Serialization
 ├── primitives/               # Cryptographic primitives
 │   ├── signatures.py         # Signature scheme abstraction
-│   └── shamir.py            # Shamir sharing and Lagrange
+│   └── shamir.py            # Shamir sharing and Lagrange interpolation
 ├── protocols/                # Core protocols
 │   ├── setup.py             # Setup, ICA.Setup, KGC.Setup
 │   ├── dkg.py               # DKG interface and adapters
@@ -141,20 +214,26 @@ tbibe/
 ├── entities/                 # Role wrappers
 │   └── wrapper.py           # ICA, KGC, User
 ├── scheme/                   # Scheme layer
-│   └── ibe.py               # Encrypt, Decrypt
-└── serialization/            # Serialization helpers (if separated from codec)
+│   ├── ibe.py               # TB-IBE Encrypt/Decrypt
+│   ├── bbh.py               # BBH Threshold IBE implementation
+│   └── emura.py             # Emura et al. IBE implementation
+└── serialization/            # Serialization helpers
 
 tests/
-├── test_pairing.py          # Pairing and crypto tests
-├── test_protocol.py         # Protocol flow tests
-├── test_encrypt_decrypt.py  # Scheme tests (planned)
-└── test_consistency.py      # Adversarial tests (planned)
+├── test_pairing.py          # Pairing and codec unit tests
+├── test_lagrange.py         # Shamir secret sharing and interpolation tests
+├── test_protocol.py         # Core protocol flow and boundary tests
+├── test_encrypt_decrypt.py  # TB-IBE encrypt/decrypt correctness
+├── test_consistency.py      # Adversarial & invalid inputs validation
+├── test_emura.py            # Emura scheme correctness
+├── test_bbh.py              # BBH scheme correctness
+└── run_benchmark.py         # Performance benchmark runner
 ```
 
 ## References
 
 - **Paper**: "Threshold Blind Identity-Based Encryption with Identity Authentication"
-- **Curves**: BLS12-381 (Type-3 pairing) via py_ecc
+- **Curves**: BLS12-381 (Type-3 pairing) via `py_ecc`
 - **Standards**: RFC 9380 (Hash-to-Curve), Ed25519 (signatures)
 
 ## License
