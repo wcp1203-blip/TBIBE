@@ -36,7 +36,7 @@ For our scheme and BBH, $n$ is the total number of KGCs/servers and $k$ is the t
 | **GH-07** | $1 \cdot T_{e,1}$ | $2 \cdot T_{e,1}$ | $2 \cdot T_{e,1} + 1 \cdot T_p + 1 \cdot T_{e,T}$ | $2 \cdot T_p$ |
 | **E-17** | $1 \cdot T_{e,2} + T_{sig.kg}$ | $2 \cdot T_{e,1} + 1 \cdot T_{s,1} + T_{sign} + T_{verify}$ | $2 \cdot T_{e,1} + 1 \cdot T_p + 1 \cdot T_{e,T}$ | $2 \cdot T_p$ |
 | **E-17 (Asymmetric)** | $1 \cdot T_{e,2} + 1 \cdot T_{e,1} + T_{sig.kg}$ | $3 \cdot T_{e,1} + 2 \cdot T_{s,1} + T_{sign} + T_{verify}$ | $1 \cdot T_h + 1 \cdot T_{e,2} + 1 \cdot T_p + 1 \cdot T_{e,T}$ | $1 \cdot T_p$ |
-| **BBH** | $(2n+1)T_{e,1} + n T_{e,2} + T_p$† | **Unverified**: $3k \cdot T_{e,1} + (2k-2)T_{s,1}$ <br> **Verified**: $\text{Unverified} + 3k \cdot T_p$ | $T_{e,T} + T_{e,2} + 2 \cdot T_{e,1} + T_{s,1}$‡ | $6 \cdot T_p$§ |
+| **BBH** | $(2n+1)T_{e,1} + n T_{e,2} + T_p$† | **Unverified**: $3k \cdot T_{e,1} + 2k \cdot T_{e,2} + (3k-1)T_{s,1} + (k-1)T_{s,2}$ <br> **Verified**: $\text{Unverified} + 3k \cdot T_p$ | $T_{e,T} + T_{e,2} + 2 \cdot T_{e,1} + T_{s,1}$‡ | $6 \cdot T_p$§ |
 | **TB-IBE** | $k(T_{e,1} + T_{e,2}) + T_{sig.kg}$ | **Unverified**: $3k \cdot T_{e,1} + (2k-2)T_{s,1} + k \cdot T_{inv}$ <br> **Verified**: $\text{Unverified} + 2k \cdot T_p$ | $1 \cdot T_h + 1 \cdot T_{e,2} + 1 \cdot T_p + 1 \cdot T_{e,T}$ | $1 \cdot T_p$ |
 
 †BBH Setup includes a one-time precomputation of $e(g_{1,\alpha}, g_{2,\text{base}})$ which is cached and reused by Encrypt and Decrypt.
@@ -47,7 +47,14 @@ For our scheme and BBH, $n$ is the total number of KGCs/servers and $k$ is the t
 
 TB-IBE and the asymmetric Emura scheme achieve identical decryption complexity ($1 \cdot T_p$), while BBH requires a significantly higher decryption computational complexity of $6 \cdot T_p$ due to the inclusion of ciphertext validation, consistency checks, and reconstruction verification during each decryption operation.
 
-*Note: Table 2 lists the dominant cryptographic operations for each phase. Measured values in Table 5 may differ by a small constant factor (typically 3–9%) due to additional overhead not captured in the asymptotic formulas, including Python object allocation, dictionary lookups, memory copies, and minor bookkeeping operations (e.g., hash-to-scalar, random scalar generation). These overheads are implementation-specific and do not affect the relative complexity comparisons between schemes.*
+*Note: Table 2 lists the dominant cryptographic operations for each phase. The accuracy of the formula-derived predictions varies by scheme and phase:*
+
+- *For **Emura** (all phases) and **BBH Encrypt/Decrypt**, the formula predictions match measured values within **3–9%**, confirming that the dominant primitives account for nearly all execution time.*
+- *For **TB-IBE Setup**, predictions fall within **5–8%** of measured values across all $(n, k)$ configurations.*
+- *For **TB-IBE Extract (unverified)**, the formula over-predicts by **14–17%** at small thresholds ($k = 2, 3, 5$), narrowing to approximately **3%** at $k = 10$. This systematic negative gap arises because the formula counts $k$ full base-point scalar multiplications ($T_{e,1}$), while the implementation performs the first multiplication against the cached base point at a lower marginal cost; the gap shrinks as $k$ grows and the per-share amortization dominates.*
+- *For **BBH Extract (unverified)**, the formula substantially over-predicts (by roughly $2\times$ at $k = 2$), because the implementation exploits point-accumulation shortcuts during Lagrange combination that are not reflected in the asymptotic term count. The formula should therefore be interpreted as a conservative upper bound for BBH extraction cost.*
+
+*These discrepancies are implementation-specific and do not affect the relative complexity comparisons between schemes.*
 
 ---
 
@@ -148,16 +155,16 @@ We simulated the execution of the entire protocol workflow for varying configura
 
 1. **Setup Phase Cost**: 
    - TB-IBE uses a DKG setup phase that scales linearly with $k$, taking approximately $72.9 \cdot k$ ms.
-   - BBH uses a trusted-dealer setup that is computationally heavier: the cost includes $(2n+1)$ $\mathbb{G}_1$ scalar multiplications, $n$ $\mathbb{G}_2$ scalar multiplications, and one pairing precomputation $e(g_{1,\alpha}, g_{2,\text{base}})$ which is cached for later use by Encrypt and Decrypt. The measured cost fits $\approx 72.9 \cdot n + 786.7$ ms, where the ~787 ms constant closely matches $T_p$ (the precomputed pairing).
+   - BBH uses a trusted-dealer setup that is computationally heavier: the cost includes $(2n+1)$ $\mathbb{G}_1$ scalar multiplications, $n$ $\mathbb{G}_2$ scalar multiplications, and one pairing precomputation $e(g_{1,\alpha}, g_{2,\text{base}})$ which is cached for later use by Encrypt and Decrypt. The measured cost fits $\approx 73 \cdot n + 787$ ms (empirically fitted model); the ~787 ms intercept closely matches $T_p$ (the precomputed pairing). Note that the theoretical formula in Table 2 predicts a steeper per-$n$ slope of $(2T_{e,1} + T_{e,2}) \approx 87$ ms/server, consistent with the systematic over-prediction discussed in the Table 2 footnote.
    - Emura has a constant setup cost ($\approx 73$ ms) representing a single KGC initialization.
 2. **Certification Phase Cost**:
-   - TB-IBE and Emura require generating certificates. For TB-IBE, $n$ certificates are generated (one per KGC). For Emura, the original scheme requires only one certificate for its single KGC; however, our benchmark generates $n$ certificates for fair workload comparison, resulting in costs that scale linearly with $n$ ($\approx 14.5 \cdot n$ ms).
+   - TB-IBE and Emura require generating certificates. For TB-IBE, $n$ certificates are generated (one per KGC). For Emura, the original scheme requires only one certificate for its single KGC; however, our benchmark generates $n$ certificates for fair workload comparison, resulting in costs that scale linearly with $n$ ($\approx 17.3 \cdot n$ ms, derived from Table 5 measurements: 51.8/3 $\approx$ 86.2/5 $\approx$ 122.5/7 $\approx$ 173.4/10 $\approx$ 17.3 ms/KGC).
    - BBH does not require an ICA certification phase, as it is a standard (non-blind) threshold IBE scheme.
 3. **Key Extraction & Reconstruction (ObtainKey)**:
    - **Without Verification (Unverified Mode)**: Reconstruction is highly efficient in TB-IBE and Emura, as it is done with fast scalar operations. BBH requires $k$ server share evaluations and Lagrange combines, which take longer due to multiple G1 and G2 scalar multiplications per share.
    - **With Verification (Verified Mode - Standard)**: BBH requires $3k$ pairing operations to verify shares ($3 \cdot T_p$ per share for the 3-equation pairing check). TB-IBE requires $2k$ pairings ($2 \cdot T_p$ per share), yielding a **33% verification cost reduction** over BBH per share.
 4. **Encryption and Decryption Efficiency**:
-   - **Encryption**: Encryption takes $\approx 860$ ms in TB-IBE and Emura, dominated by one online pairing computation. BBH Encrypt is faster ($\approx 125$ ms) because its pairing constant is precomputed during Setup and cached; Encrypt requires $T_{e,T}$ (GT exponentiation of the cached constant), one $\mathbb{G}_2$ scalar multiplication ($B = g_{2}^s$), and two $\mathbb{G}_1$ scalar multiplications, avoiding any online pairing. The formula prediction of $T_{e,T} + T_{e,2} + 2T_{e,1} + T_{s,1} = 127.50$ ms closely matches the measured $\approx 125$ ms.
+   - **Encryption**: Encryption takes $\approx 860$–$930$ ms in TB-IBE and Emura, dominated by one online pairing computation. BBH Encrypt is faster ($\approx 127$ ms) because its pairing constant is precomputed during Setup and cached; Encrypt requires $T_{e,T}$ (GT exponentiation of the cached constant), one $\mathbb{G}_2$ scalar multiplication ($B = g_{2}^s$), and two $\mathbb{G}_1$ scalar multiplications, avoiding any online pairing. The formula prediction of $T_{e,T} + T_{e,2} + 2T_{e,1} + T_{s,1} = 127.50$ ms closely matches the measured $\approx 127$ ms average across all configurations.
    - **Decryption**: TB-IBE and Emura decryption require a single pairing operation ($\approx 750$ ms). In contrast, BBH Decrypt performs 6 pairings total (2 for ValidateCT, 2 for the consistency check, 2 for the session key reconstruction), taking $\approx 4,550$ ms. This makes TB-IBE **over 6 times faster** in decryption than BBH.
 
 ### Discussion: Pure Python vs. Compiled Pairing Libraries
