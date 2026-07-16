@@ -106,19 +106,13 @@ def verify_partial_key(
     u_i, _, _ = cert.entries[kgc_idx]
     mu_i = partial_key.value
     
-    # Compute the pairing check: e(μ_i, g) = e(u_i, v_i)
+    # Check e(μ_i, g) = e(u_i, v_i) with a single shared final exponentiation
+    # instead of two independent pairing calls (final exponentiation dominates
+    # py_ecc's pairing cost).
     g2 = backend.get_generator_g2()
-    
-    # Left side: e(μ_i, g)
-    left = backend.pairing_check(mu_i, g2)
-    
-    # Right side: e(u_i, v_i)
-    right = backend.pairing_check(u_i, kgc_public_key)
-    
-    # Check equality (need GT element equality)
-    # Note: This is a placeholder; GT comparison is not trivial in all implementations
-    # For now, we assume the backend provides comparison
-    if left == right:
+    is_valid = backend.pairing_equality_check([(mu_i, g2)], [(u_i, kgc_public_key)])
+
+    if is_valid:
         return ValidationResult(is_valid=True)
     else:
         return ValidationResult(is_valid=False, reason="Pairing check failed: e(μ_i, g) ≠ e(u_i, v_i)")
@@ -162,22 +156,20 @@ def collect_and_validate_partial_keys(
         if kgc_idx < 1 or kgc_idx > kgc_setup_result.n:
             raise ValueError(f"KGC index {kgc_idx} out of range [1, {kgc_setup_result.n}]")
         
-        # Get v_i (the verification key is at position i-1 or i depending on indexing)
-        # In the paper, v_0, v_1, ..., v_{k-1} are the polynomial commitment coefficients
-        # For verification, we use v_0 = Y = g^{MSK}? Actually, we might need a different verification.
-        # Let me re-read the protocol...
-        # Actually, the check e(μ_i, g) = e(u_i, v_i) uses v_i which is specific to party i.
-        # In trusted-dealer, v_i is computed from the polynomial evaluation verification.
-        # For now, assume we have v_i available (might need refactoring).
-        
-        # Compute the correct verification key v_i for KGC i using polynomial evaluation commitments
-        field_order = backend.get_field_order()
-        kgc_vkey = compute_kgc_verification_key(
-            kgc_setup_result.verification_keys,
-            kgc_idx,
-            field_order,
-        )
-        
+        # v_i is specific to KGC i. If the DKG provider precomputed per-index keys
+        # (e.g. a trusted dealer, which knows every party's raw share), reuse that
+        # O(1) lookup; every user's key request would otherwise redo the O(k) group
+        # operations in compute_kgc_verification_key for the same, unchanging v_i.
+        if kgc_setup_result.verification_keys_by_index is not None:
+            kgc_vkey = kgc_setup_result.verification_keys_by_index[kgc_idx]
+        else:
+            field_order = backend.get_field_order()
+            kgc_vkey = compute_kgc_verification_key(
+                kgc_setup_result.verification_keys,
+                kgc_idx,
+                field_order,
+            )
+
         result = verify_partial_key(partial_key, kgc_vkey, kgc_setup_result.master_public_value)
         
         if not result.is_valid:
@@ -193,20 +185,26 @@ def reconstruct_secret_key_in_exponent(
     identity: str,
     pp: PublicParams,
     verification_keys_g1: Optional[List[backend.G1Point]] = None,
+    verification_keys_g1_by_index: Optional[Dict[int, backend.G1Point]] = None,
 ) -> Any:
     """Reconstruct the secret key sk_ID = H(ID)^{MSK} from partial keys.
-    
+
     Uses Lagrange interpolation in the exponent:
     sk_ID = ∏_i (μ_i)^{λ_i}
-    
+
     where λ_i are Lagrange coefficients for the set of partial key indices.
-    
+
     Args:
         partial_keys: Dict mapping KGC index -> PartialKey.
         identity: The identity (for verification and caching).
         pp: PublicParams.
         verification_keys_g1: ICA's verification commitments in G1 for polynomial evaluation.
-    
+        verification_keys_g1_by_index: Optional precomputed Dict[index -> w_i], e.g. from a
+            trusted-dealer DKG provider. When present, w_i is looked up directly (O(1))
+            instead of being recomputed from verification_keys_g1 (O(k) per index) — the
+            same w_i would otherwise be re-derived from scratch for every user's key
+            reconstruction even though it never changes after setup.
+
     Returns:
         The reconstructed secret key (G1 point): H(ID)^{MSK}.
     
@@ -233,13 +231,23 @@ def reconstruct_secret_key_in_exponent(
     values_dict = {}
     for idx in indices:
         mu_i = partial_keys[idx].value
-        if verification_keys_g1 is not None:
+        if verification_keys_g1_by_index is not None:
+            w_idx = verification_keys_g1_by_index[idx]
+            # Extract trapdoor td_i
+            cert = partial_keys[idx].cert
+            _, _, td_i = cert.entries[idx]
+
+            minus_td_i = (field_order - td_i) % field_order
+            w_inv_td = backend.mul_g1(w_idx, minus_td_i)
+            mu_prime_i = backend.add_g1(mu_i, w_inv_td)
+            values_dict[idx] = mu_prime_i
+        elif verification_keys_g1 is not None:
             w_idx = backend.identity_g1()
             for j, commitment in enumerate(verification_keys_g1):
                 power = pow(idx, j, field_order)
                 term = backend.mul_g1(commitment, power)
                 w_idx = backend.add_g1(w_idx, term)
-            
+
             # Extract trapdoor td_i
             cert = partial_keys[idx].cert
             _, _, td_i = cert.entries[idx]

@@ -1,3 +1,4 @@
+
 # TB-IBE: Threshold Blind Identity-Based Encryption
 
 Implementation of "Threshold Blind Identity-Based Encryption with Identity Authentication" based on the research paper, alongside implementations of alternative/comparative schemes (Emura et al. and Boneh-Boyen-Halevi).
@@ -127,11 +128,14 @@ PK, VK, SK = bbh.setup(n=5, k=3)
 identity = "alice@example.com"
 
 # 2. Key Share Generation for each KGC
+# temp depends only on (identity, PK), not on the server index — compute it once
+# and reuse it across every share_key_gen/share_verify call for this identity.
+temp = bbh.compute_temp(identity, PK)
 shares = {}
 for i in range(1, 6):
-    shares[i] = bbh.share_key_gen(i, SK[i], identity, PK, VK[i])
+    shares[i] = bbh.share_key_gen(i, SK[i], identity, PK, VK[i], temp=temp)
     # Public verification of shares
-    assert bbh.share_verify(identity, shares[i], i, VK, PK) is True
+    assert bbh.share_verify(identity, shares[i], i, VK, PK, temp=temp) is True
 
 # 3. Combine k=3 shares to get decryption key
 selected_shares = {i: shares[i] for i in [1, 3, 5]}
@@ -142,7 +146,8 @@ message = b"Secret message for Alice"
 ct = bbh.encrypt(PK, identity, message)
 assert bbh.validate_ct(identity, ct, PK) is True
 
-plaintext = bbh.decrypt(identity, dID, ct, PK)
+# Already validated above, so skip decrypt()'s internal re-validation
+plaintext = bbh.decrypt(identity, dID, ct, PK, skip_validation=True)
 assert plaintext == message
 ```
 

@@ -14,6 +14,20 @@ def hash_identity_to_scalar(identity: str) -> int:
     val = int.from_bytes(digest, 'big')
     return val % backend.get_field_order()
 
+def compute_temp(ID: str, PK: Dict[str, Any]) -> Any:
+    """temp = g1_alpha^{H(ID)} * h1 (G1 point).
+
+    Depends only on (ID, PK), not on any server index — used by ShareKeyGen,
+    ShareVerify, Encrypt, ValidateCT, and Decrypt. Each of those functions accepts
+    an optional `temp` and recomputes it only if not given. When verifying/generating
+    shares for several servers for the same identity, compute this once and pass it
+    to every call instead of letting each one re-derive it independently.
+    """
+    id_val = hash_identity_to_scalar(ID)
+    g1_alpha = PK["g1_alpha"]
+    h1 = PK["h1"]
+    return backend.add_g1(backend.mul_g1(g1_alpha, id_val), h1)
+
 def _derive_session_key(pairing_element: Any, identity: bytes, key_length: int = 32) -> bytes:
     """Derive a symmetric key from a pairing element and identity."""
     import hashlib
@@ -70,56 +84,58 @@ def setup(n: int, k: int) -> Tuple[Dict[str, Any], Dict[int, Any], Dict[int, Any
         "g1_alpha": g1_alpha,
         "g2_base": g2_base,
         "h1": h1,
-        "pairing_const": backend.pairing_check(g1_alpha, g2_base)
+        "pairing_const": backend.pairing_check(g1_alpha, g2_base),
+        # Raw (pre-final-exponentiation) form of the same pairing, so Decrypt's
+        # consistency check can fold it into its own batched final exponentiation.
+        "pairing_const_raw": backend.miller_loop_raw(g1_alpha, g2_base),
     }
     
     return PK, VK, SK
 
-def share_key_gen(i: int, SK_i: Any, ID: str, PK: Dict[str, Any], v_i: Any) -> Tuple[Any, Any]:
+def share_key_gen(
+    i: int, SK_i: Any, ID: str, PK: Dict[str, Any], v_i: Any, temp: Optional[Any] = None,
+) -> Tuple[Any, Any]:
     """ShareKeyGen(i, SK_i, ID, PK, v_i) -> (w_i0, w_i1)
-    
+
     w_i0 = v_i * temp^r in G1
     w_i1 = g2_base^r in G2
     """
     r = backend.random_scalar()
-    
-    id_val = hash_identity_to_scalar(ID)
-    # temp = g1_alpha^ID * h1
-    g1_alpha = PK["g1_alpha"]
-    h1 = PK["h1"]
-    temp = backend.add_g1(backend.mul_g1(g1_alpha, id_val), h1)
-    
+
+    if temp is None:
+        temp = compute_temp(ID, PK)
+
     # w_i0 = v_i * temp^r (v_i serves as SK_i')
     temp_r = backend.mul_g1(temp, r)
     w_i0 = backend.add_g1(v_i, temp_r)
-    
+
     # w_i1 = g2_base^r
     g2_base = PK["g2_base"]
     w_i1 = backend.mul_g2(g2_base, r)
-    
+
     return w_i0, w_i1
 
-def share_verify(ID: str, share: Tuple[Any, Any], i: int, VK: Dict[int, Any], PK: Dict[str, Any]) -> bool:
+def share_verify(
+    ID: str, share: Tuple[Any, Any], i: int, VK: Dict[int, Any], PK: Dict[str, Any],
+    temp: Optional[Any] = None,
+) -> bool:
     """ShareVerify(ID, share, i, VK, PK) -> bool
-    
+
     e(v_i, g2_base) * e(temp, w_i1) == e(w_i0, g2_base)
     """
     w_i0, w_i1 = share
     v_i = VK[i]
     g2_base = PK["g2_base"]
-    
-    id_val = hash_identity_to_scalar(ID)
-    g1_alpha = PK["g1_alpha"]
-    h1 = PK["h1"]
-    temp = backend.add_g1(backend.mul_g1(g1_alpha, id_val), h1)
-    
-    lhs1 = backend.pairing_check(v_i, g2_base)
-    lhs2 = backend.pairing_check(temp, w_i1)
-    lhs = lhs1 * lhs2
-    
-    rhs = backend.pairing_check(w_i0, g2_base)
-    
-    return lhs == rhs or str(lhs) == str(rhs)
+
+    if temp is None:
+        temp = compute_temp(ID, PK)
+
+    # Single verification equation (3 pairing terms) checked with one shared
+    # final exponentiation instead of three independent pairing calls.
+    return backend.pairing_equality_check(
+        [(v_i, g2_base), (temp, w_i1)],
+        [(w_i0, g2_base)],
+    )
 
 def combine(shares: Dict[int, Tuple[Any, Any]], PK: Dict[str, Any]) -> Tuple[Any, Any]:
     """Combine({theta_1, ..., theta_k}) -> (w0, w1)"""
@@ -145,30 +161,28 @@ def combine(shares: Dict[int, Tuple[Any, Any]], PK: Dict[str, Any]) -> Tuple[Any
         
     return w0, w1
 
-def encrypt(PK: Dict[str, Any], ID: str, M: bytes) -> Dict[str, Any]:
+def encrypt(PK: Dict[str, Any], ID: str, M: bytes, temp: Optional[Any] = None) -> Dict[str, Any]:
     """Encrypt(PK, ID, M) -> ct
-    
+
     pairing_const = e(g1_alpha, g2_base) (precomputed)
     A = M ^ KDF(pairing_const^s)
     B = g2_base^s
     C1 = temp^s
     """
     s = backend.random_scalar()
-    
+
     pairing_const = PK["pairing_const"]
     session_key_element = pairing_const ** s
     session_key_bytes = _derive_session_key(session_key_element, ID.encode('utf-8'))
     A = _xor_bytes(M, session_key_bytes[:len(M)])
-    
+
     g2_base = PK["g2_base"]
     B = backend.mul_g2(g2_base, s)
-    
-    id_val = hash_identity_to_scalar(ID)
-    g1_alpha = PK["g1_alpha"]
-    h1 = PK["h1"]
-    temp = backend.add_g1(backend.mul_g1(g1_alpha, id_val), h1)
+
+    if temp is None:
+        temp = compute_temp(ID, PK)
     C1 = backend.mul_g1(temp, s)
-    
+
     return {
         "A": A,
         "B": B,
@@ -176,55 +190,59 @@ def encrypt(PK: Dict[str, Any], ID: str, M: bytes) -> Dict[str, Any]:
         "ID": ID
     }
 
-def validate_ct(ID: str, ct: Dict[str, Any], PK: Dict[str, Any]) -> bool:
+def validate_ct(ID: str, ct: Dict[str, Any], PK: Dict[str, Any], temp: Optional[Any] = None) -> bool:
     """ValidateCT(ID, ct, PK) -> bool
-    
+
     e(C1, g2_base) == e(temp, B)
     """
     C1 = ct["C1"]
     B = ct["B"]
     g2_base = PK["g2_base"]
-    
-    id_val = hash_identity_to_scalar(ID)
-    g1_alpha = PK["g1_alpha"]
-    h1 = PK["h1"]
-    temp = backend.add_g1(backend.mul_g1(g1_alpha, id_val), h1)
-    
-    lhs = backend.pairing_check(C1, g2_base)
-    rhs = backend.pairing_check(temp, B)
-    
-    return lhs == rhs or str(lhs) == str(rhs)
 
-def decrypt(ID: str, dID: Tuple[Any, Any], ct: Dict[str, Any], PK: Dict[str, Any]) -> Optional[bytes]:
-    """Decrypt(ID, dID, ct, PK) -> M"""
-    if not validate_ct(ID, ct, PK):
+    if temp is None:
+        temp = compute_temp(ID, PK)
+
+    return backend.pairing_equality_check([(C1, g2_base)], [(temp, B)])
+
+def decrypt(
+    ID: str, dID: Tuple[Any, Any], ct: Dict[str, Any], PK: Dict[str, Any],
+    skip_validation: bool = False,
+) -> Optional[bytes]:
+    """Decrypt(ID, dID, ct, PK) -> M
+
+    Args:
+        skip_validation: If True, skip re-running ValidateCT internally. Only pass
+            True when the caller has already called validate_ct(ID, ct, PK) on this
+            exact ciphertext — e.g. a relay that validates once on receipt and then
+            hands the ciphertext to decrypt() — since that check is otherwise repeated
+            in full (its own final exponentiation) for no benefit. Defaults to False
+            so decrypt() is safe to call on its own, matching prior behavior.
+    """
+    temp = compute_temp(ID, PK)
+
+    if not skip_validation and not validate_ct(ID, ct, PK, temp=temp):
         return None
-        
+
     w0, w1 = dID
     A = ct["A"]
     B = ct["B"]
     C1 = ct["C1"]
     g2_base = PK["g2_base"]
-    
-    # Consistency check: pairing_const * e(temp, w1) == e(w0, g2_base)
-    id_val = hash_identity_to_scalar(ID)
-    g1_alpha = PK["g1_alpha"]
-    h1 = PK["h1"]
-    temp = backend.add_g1(backend.mul_g1(g1_alpha, id_val), h1)
-    
-    pairing_const = PK["pairing_const"]
-    lhs = pairing_const * backend.pairing_check(temp, w1)
-    rhs = backend.pairing_check(w0, g2_base)
-    
-    if not (lhs == rhs or str(lhs) == str(rhs)):
+
+    # Consistency check: pairing_const * e(temp, w1) == e(w0, g2_base).
+    # This is one verification equation, so its pairings share a single final
+    # exponentiation; pairing_const_raw reuses the constant cached at Setup
+    # instead of paying for a fresh pairing here. Kept as its own check (not
+    # fused with ValidateCT above) since combining two independent equations
+    # into one final exponentiation would let a malicious pair of inputs cancel
+    # out and defeat both checks at once.
+    acc = PK["pairing_const_raw"] * backend.miller_loop_raw(temp, w1)
+    acc = acc * backend.miller_loop_raw(backend.negate_g1(w0), g2_base)
+    if backend.finalize_pairing(acc) != backend.identity_gt():
         return None
-        
-    # M = A ^ KDF(e(w0, B) / e(C1, w1))
-    num = backend.pairing_check(w0, B)
-    den = backend.pairing_check(C1, w1)
-    
-    # Division in target group: num * den^-1
-    session_key_element = num / den
+
+    # M = A ^ KDF(e(w0, B) / e(C1, w1)), computed with one shared final exponentiation
+    session_key_element = backend.pairing_ratio([(w0, B)], [(C1, w1)])
     session_key_bytes = _derive_session_key(session_key_element, ID.encode('utf-8'))
     M = _xor_bytes(A, session_key_bytes[:len(A)])
     return M

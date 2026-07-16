@@ -88,7 +88,11 @@ def kgc_setup(
     verification_keys = dkg_result["verification_keys"]
     verification_keys_g1 = dkg_result.get("verification_keys_g1")
     shares = dkg_result.get("shares")  # May be None in production DKG
-    
+    # Precomputed per-index v_i/w_i (only available from DKG providers that can derive
+    # them directly, e.g. a trusted dealer); None for providers without this shortcut.
+    verification_keys_by_index = dkg_result.get("verification_keys_by_index")
+    verification_keys_g1_by_index = dkg_result.get("verification_keys_g1_by_index")
+
     return KGCSetupResult(
         pp=pp,
         n=n,
@@ -98,4 +102,6 @@ def kgc_setup(
         verification_keys_g1=verification_keys_g1,
         shares=shares,
         dkg_provider=dkg_provider,
+        verification_keys_by_index=verification_keys_by_index,
+        verification_keys_g1_by_index=verification_keys_g1_by_index,
     )

@@ -59,9 +59,18 @@ class KGCSetupResult:
         k: Threshold.
         master_public_value: Y = g^MSK in G2.
         verification_keys: List of verification keys v_i for each KGC i (G2 points).
-        shares: Dict mapping KGC index -> share (only for testing/dealer view; 
+        shares: Dict mapping KGC index -> share (only for testing/dealer view;
                 production KGCs only hold their own share).
         dkg_provider: The DKG provider used (for later DKG protocol invocation).
+        verification_keys_by_index: Optional Dict[KGC index -> v_i (G2Point)], precomputed
+                once by DKG providers that can derive per-party keys directly (e.g. a
+                trusted dealer that knows the raw polynomial). When present, callers can
+                look up v_i in O(1) instead of recomputing it from the public commitments
+                via O(k) group operations on every key request. A DKG provider without
+                this shortcut (e.g. a real Feldman VSS run) leaves this None, and callers
+                fall back to the general commitment-based computation.
+        verification_keys_g1_by_index: Same as above, but the G1-side w_i used for
+                trapdoor removal during key reconstruction.
     """
     pp: PublicParams
     n: int
@@ -71,6 +80,8 @@ class KGCSetupResult:
     verification_keys_g1: Optional[List[Any]] = None  # List[G1Point]: w_0, w_1, ..., w_{k-1}
     shares: Optional[Dict[int, Share]] = None  # For testing; not in production deploy
     dkg_provider: Optional[Any] = None  # Reference to DKGProvider instance
+    verification_keys_by_index: Optional[Dict[int, Any]] = None  # Dict[index -> v_i (G2Point)]
+    verification_keys_g1_by_index: Optional[Dict[int, Any]] = None  # Dict[index -> w_i (G1Point)]
 
 
 @dataclass(frozen=True)

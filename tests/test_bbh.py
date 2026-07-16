@@ -13,25 +13,28 @@ def test_bbh_end_to_end():
     
     # 1. Setup
     PK, VK, SK = bbh.setup(n, k)
-    
-    # 2. Share generation
+
+    # 2. Share generation: temp depends only on (identity, PK), not on the server
+    # index, so compute it once and reuse it across all n share_key_gen/share_verify
+    # calls instead of letting each one re-derive it independently.
+    temp = bbh.compute_temp(identity, PK)
     shares = {}
     for i in range(1, n + 1):
-        shares[i] = bbh.share_key_gen(i, SK[i], identity, PK, VK[i])
+        shares[i] = bbh.share_key_gen(i, SK[i], identity, PK, VK[i], temp=temp)
         # Verify share
-        assert bbh.share_verify(identity, shares[i], i, VK, PK) is True
-        
+        assert bbh.share_verify(identity, shares[i], i, VK, PK, temp=temp) is True
+
     # 3. Combine k shares
     selected_shares = {i: shares[i] for i in [1, 3, 5]}
     dID = bbh.combine(selected_shares, PK)
     assert dID is not None
-    
+
     # 4. Encrypt
     ct = bbh.encrypt(PK, identity, message)
     assert bbh.validate_ct(identity, ct, PK) is True
-    
-    # 5. Decrypt
-    decrypted = bbh.decrypt(identity, dID, ct, PK)
+
+    # 5. Decrypt: caller already validated ct above, so skip re-validating internally.
+    decrypted = bbh.decrypt(identity, dID, ct, PK, skip_validation=True)
     assert decrypted == message
 
 def test_bbh_malicious_share():

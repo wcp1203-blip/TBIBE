@@ -130,31 +130,46 @@ class TrustedDealerDKGProvider(DKGProvider):
         g1 = backend.get_generator_g1()
         verification_keys_g1 = [backend.mul_g1(g1, coeff) for coeff in coefficients]
         
-        # Distribute shares to parties 1, 2, ..., n using the SAME coefficients
+        # Distribute shares to parties 1, 2, ..., n using the SAME coefficients.
+        # The trusted dealer knows each party's raw share f(i), so it can also derive
+        # that party's public verification keys v_i = g2^{f(i)} and w_i = g1^{f(i)}
+        # directly (1 scalar mult each) instead of leaving every future caller to
+        # recompute them from the public commitments via O(k) group operations. A real
+        # (non-trusted-dealer) DKG cannot take this shortcut, since no single party
+        # knows another party's raw share; it would leave these two dicts as None.
         shares_dict = {}
+        verification_keys_by_index = {}
+        verification_keys_g1_by_index = {}
         for i in range(1, n + 1):
-            shares_dict[i] = shamir.evaluate_polynomial(coefficients, i, field_order)
-        
+            f_i = shamir.evaluate_polynomial(coefficients, i, field_order)
+            shares_dict[i] = f_i
+            verification_keys_by_index[i] = backend.mul_g2(g2, f_i)
+            verification_keys_g1_by_index[i] = backend.mul_g1(g1, f_i)
+
         # Convert to Share objects
         shares_objects = {}
         for index, value in shares_dict.items():
             shares_objects[index] = Share(index=index, value=value)
-        
+
         # Cache the setup result
         self._setup_result = {
             "master_public_value": master_public_value,
             "verification_keys": verification_keys,
             "verification_keys_g1": verification_keys_g1,
             "shares": shares_objects,
+            "verification_keys_by_index": verification_keys_by_index,
+            "verification_keys_g1_by_index": verification_keys_g1_by_index,
             "msk": msk,  # Only for dealer; not in production
             "coefficients": coefficients,  # Only for dealer; not in production
         }
-        
+
         return {
             "master_public_value": master_public_value,
             "verification_keys": verification_keys,
             "verification_keys_g1": verification_keys_g1,
             "shares": shares_objects,
+            "verification_keys_by_index": verification_keys_by_index,
+            "verification_keys_g1_by_index": verification_keys_g1_by_index,
         }
     
     def get_share_for(self, index: int) -> Share:

@@ -168,6 +168,7 @@ class User:
             self.identity,
             setup_result.pp,
             setup_result.verification_keys_g1,
+            setup_result.verification_keys_g1_by_index,
         )
         
         self.secret_key = SecretKey(

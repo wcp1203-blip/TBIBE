@@ -81,9 +81,9 @@ ESORICS 2019/
 | 檔案 | 對應協議階段 | 說明 |
 |:---|:---|:---|
 | `setup.py` | **System Setup** | 初始化公共參數（生成器、主公鑰等） |
-| `dkg.py` | **Distributed Key Generation** | 模擬 n 個 KGC 的分散式金鑰生成，產生各 KGC 的秘密份額 |
+| `dkg.py` | **Distributed Key Generation** | 模擬 n 個 KGC 的分散式金鑰生成，產生各 KGC 的秘密份額；trusted-dealer 版本額外一次性預算好每個 KGC 的驗證金鑰 $v_i \in \mathbb{G}_2$、$w_i \in \mathbb{G}_1$（`verification_keys_by_index`/`verification_keys_g1_by_index`），避免每個使用者的金鑰驗證/重構都重新用公開承諾算一次 |
 | `certificate.py` | **ICA.Cert** | ICA 對使用者產生盲化憑證（blind certificate），使用 Ed25519 簽章 |
-| `key_issue.py` | **IssueKey + ObtainKey** | KGC 簽發局部金鑰份額、使用者端份額驗證（2k 次 pairing）與 Lagrange 重構 |
+| `key_issue.py` | **IssueKey + ObtainKey** | KGC 簽發局部金鑰份額、使用者端份額驗證（k 次驗證等式，每次 2 個 pairing 項批次成 1 次 final exponentiation）與 Lagrange 重構；驗證用的 $v_i$/$w_i$ 若由 DKG 一次性預先算好（見 `dkg.py`），則直接查表而非每次重算 |
 
 ### 4. 加解密核心 — `tbibe/scheme/`
 
@@ -94,7 +94,7 @@ ESORICS 2019/
 | 函式 | 說明 |
 |:---|:---|
 | `encrypt(mpk, ID, M)` | 加密：$e(H(ID), Y)^s$ 產生 session key，密文 = $(c_0, c_1) \in \mathbb{G}_2 \times \mathbb{G}_T$ |
-| `decrypt(sk_ID, ct)` | 解密：只需 **1 次 pairing** $e(sk_{ID}, c_0)$ 即可還原 session key |
+| `decrypt(sk_ID, ct)` | 解密：只需 **1 次 pairing** $e(sk_{ID}, c_0)$ 即可還原 session key（底層 `pairing_check` 已改用 py_ecc 較快的 final exponentiation 實作，見下方 BBH 註記） |
 
 > TB-IBE 的金鑰生命週期（setup → DKG → cert → key_issue）由 `protocols/` 負責，`ibe.py` 只處理最終的加解密。
 
@@ -115,15 +115,16 @@ ESORICS 2019/
 
 | 函式 | 說明 |
 |:---|:---|
-| `setup(n, k)` | Trusted-dealer 產生主金鑰 $\alpha$、驗證金鑰向量 $(v_1, ..., v_n) \in \mathbb{G}_1^n$、秘密份額 $SK_i \in \mathbb{G}_2$，並預計算 $e(g_{1,\alpha}, g_2)$（快取為 `pairing_const`） |
-| `share_key_gen(i, SK_i, ID, PK, v_i)` | 伺服器 $i$ 為身份 ID 產生金鑰份額 $(w_{i,0}, w_{i,1}) \in \mathbb{G}_1 \times \mathbb{G}_2$ |
-| `share_verify(i, ID, share, PK, v_i)` | 驗證單一份額的正確性（需 **3 次 pairing**） |
+| `setup(n, k)` | Trusted-dealer 產生主金鑰 $\alpha$、驗證金鑰向量 $(v_1, ..., v_n) \in \mathbb{G}_1^n$、秘密份額 $SK_i \in \mathbb{G}_2$，並預計算 $e(g_{1,\alpha}, g_2)$（快取為 `pairing_const`，同時快取尚未做 final exponentiation 的 `pairing_const_raw` 供 `decrypt` 批次運算重用） |
+| `compute_temp(ID, PK)` | 計算 $temp = g_{1,\alpha}^{H(ID)} \cdot h_1$，只跟 (ID, PK) 有關、與伺服器編號無關；`share_key_gen`/`share_verify`/`encrypt`/`validate_ct`/`decrypt` 都可傳入預先算好的 `temp` 避免重複計算 |
+| `share_key_gen(i, SK_i, ID, PK, v_i, temp=None)` | 伺服器 $i$ 為身份 ID 產生金鑰份額 $(w_{i,0}, w_{i,1}) \in \mathbb{G}_1 \times \mathbb{G}_2$ |
+| `share_verify(i, ID, share, PK, v_i, temp=None)` | 驗證單一份額的正確性：1 條驗證等式（3 個 pairing 項），批次成 **1 次 final exponentiation** 而非 3 次獨立配對 |
 | `combine_shares(shares, k)` | Lagrange 插值合併 k 個份額為完整解密金鑰 $(w_0, w_1)$ |
-| `encrypt(PK, ID, M)` | 加密（使用快取的 pairing 常數，**不需線上 pairing**） |
-| `validate_ct(ID, ct, PK)` | 驗證密文完整性（需 2 次 pairing） |
-| `decrypt(ID, dID, ct, PK)` | 解密：ValidateCT (2次) + 一致性驗證 (2次) + 金鑰重構 (2次) = **6 次 pairing** |
+| `encrypt(PK, ID, M, temp=None)` | 加密（使用快取的 pairing 常數，**不需線上 pairing**） |
+| `validate_ct(ID, ct, PK, temp=None)` | 驗證密文完整性：1 條驗證等式（2 個 pairing 項），批次成 **1 次 final exponentiation** |
+| `decrypt(ID, dID, ct, PK, skip_validation=False)` | 解密：ValidateCT（2 項 → 1 次 final exp）+ 一致性驗證（2 項 → 1 次 final exp，重用 `pairing_const_raw`）+ 金鑰重構比值（2 項 → 1 次 final exp）= 3 次 final exponentiation（而非優化前的 6 次）。`skip_validation=True` 可讓已呼叫過 `validate_ct()` 的呼叫端跳過內部重複驗證 |
 
-> **設計重點**：BBH 的解密成本是 TB-IBE 的 6 倍，因為它在每次解密時都必須重新驗證密文和金鑰的一致性。TB-IBE 將一致性驗證移到 `ObtainKey` 階段（只做一次），從而大幅降低每次解密的成本。
+> **設計重點**：BBH 的解密成本原本是 TB-IBE 的 6 倍（6 次配對 vs. 1 次），因為它在每次解密時都必須重新驗證密文和金鑰的一致性。TB-IBE 將一致性驗證移到 `ObtainKey` 階段（只做一次），從而大幅降低每次解密的成本。優化後（final exponentiation 批次化，以及修正 `pairing_check()` 改用 py_ecc 較快的 final exponentiation 實作）兩者成本都下降，實測比值縮小到約 **3.8 倍**（BBH ≈ 1088 ms vs. TB-IBE ≈ 283 ms，$n=k=10$）；細節見 `performance_report.md` Section F/H。
 
 ### 5. 實體封裝 — `tbibe/entities/wrapper.py`
 

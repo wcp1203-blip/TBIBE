@@ -50,7 +50,20 @@ def benchmark_primitives() -> Dict[str, float]:
     for _ in range(trials_slow):
         _ = backend.pairing_check(g1, g2)
     results["T_p"] = (time.perf_counter() - start) / trials_slow
-    
+
+    # 3b. Miller loop only, no final exponentiation (T_ml)
+    start = time.perf_counter()
+    for _ in range(trials_slow):
+        _ = backend.miller_loop_raw(g1, g2)
+    results["T_ml"] = (time.perf_counter() - start) / trials_slow
+
+    # 3c. Final exponentiation only (T_fe) -- the part batched pairing checks share
+    raw_gt = backend.miller_loop_raw(g1, g2)
+    start = time.perf_counter()
+    for _ in range(trials_slow):
+        _ = backend.finalize_pairing(raw_gt)
+    results["T_fe"] = (time.perf_counter() - start) / trials_slow
+
     # 4. GT Exponentiation (T_eT)
     gt_elem = backend.pairing_check(g1, g2)
     start = time.perf_counter()
@@ -116,7 +129,7 @@ def benchmark_primitives() -> Dict[str, float]:
     
     return results
 
-def benchmark_protocols(configs: List[Tuple[int, int]], t_p: float, trials: int = 2) -> Dict[str, List[Dict[str, Any]]]:
+def benchmark_protocols(configs: List[Tuple[int, int]], trials: int = 2) -> Dict[str, List[Dict[str, Any]]]:
     print("Running protocol end-to-end benchmarks...")
     identity = "user@example.com"
     message = b"Hello, TB-IBE!"
@@ -139,44 +152,52 @@ def benchmark_protocols(configs: List[Tuple[int, int]], t_p: float, trials: int 
         tbibe_cert_times = []
         tbibe_req_times = []
         tbibe_recon_times = []
+        tbibe_verify_times = []
         tbibe_enc_times = []
         tbibe_dec_times = []
-        
+
         for _ in range(trials):
             t0 = time.perf_counter()
             kgc_res = tbibe_setup.kgc_setup(tbibe_pp, n=n, k=k)
             tbibe_setup_times.append(time.perf_counter() - t0)
-            
+
             kgcs = {i: TBIBE_KGC(i) for i in range(1, n + 1)}
             for kgc in kgcs.values():
                 kgc.setup_share(kgc_res)
-                
+
             user = TBIBE_User(identity)
             t0 = time.perf_counter()
             user.obtain_certificate(tbibe_ica, set(range(1, n + 1)))
             tbibe_cert_times.append(time.perf_counter() - t0)
-            
+
             target_kgcs = {i: kgcs[i] for i in range(1, k + 1)}
             t0 = time.perf_counter()
             user.request_keys(target_kgcs)
             tbibe_req_times.append(time.perf_counter() - t0)
-            
+
+            # Measured directly (not a T_p-based formula): exercises the actual
+            # batched-pairing verify_partial_key() and the cached per-index v_i
+            # lookup in collect_and_validate_partial_keys().
+            t0 = time.perf_counter()
+            tbibe_key_issue.collect_and_validate_partial_keys(user.partial_keys, kgc_res)
+            tbibe_verify_times.append(time.perf_counter() - t0)
+
             t0 = time.perf_counter()
             sk = user.reconstruct_secret_key(kgc_res)
             tbibe_recon_times.append(time.perf_counter() - t0)
-            
+
             t0 = time.perf_counter()
             ct = tbibe_encrypt(tbibe_pp, identity, message, kgc_res.master_public_value)
             tbibe_enc_times.append(time.perf_counter() - t0)
-            
+
             t0 = time.perf_counter()
             dec = tbibe_decrypt(sk, ct)
             tbibe_dec_times.append(time.perf_counter() - t0)
             assert dec == message
-            
+
         mean_extract_unverified = statistics.mean(tbibe_req_times) + statistics.mean(tbibe_recon_times)
-        mean_extract_verified = mean_extract_unverified + 2 * k * t_p
-        
+        mean_extract_verified = mean_extract_unverified + statistics.mean(tbibe_verify_times)
+
         results_tbibe.append({
             "n": n,
             "k": k,
@@ -199,22 +220,27 @@ def benchmark_protocols(configs: List[Tuple[int, int]], t_p: float, trials: int 
             t0 = time.perf_counter()
             PK, VK, SK = bbh.setup(n, k)
             bbh_setup_times.append(time.perf_counter() - t0)
-            
+
+            # temp = g1_alpha^H(ID) * h1 depends only on (identity, PK), not on the
+            # server index, so it is computed once per trial and reused across every
+            # share_key_gen/share_verify call below instead of being re-derived k times.
+            temp = bbh.compute_temp(identity, PK)
+
             # Unverified Share Generation + Combine
             t0 = time.perf_counter()
             shares = {}
             for i in range(1, k + 1):
-                shares[i] = bbh.share_key_gen(i, SK[i], identity, PK, VK[i])
+                shares[i] = bbh.share_key_gen(i, SK[i], identity, PK, VK[i], temp=temp)
             dID = bbh.combine(shares, PK)
             bbh_extract_unverified_times.append(time.perf_counter() - t0)
-            
+
             # Verified Share Gen + Verify + Combine
             t0 = time.perf_counter()
             shares_v = {}
             for i in range(1, k + 1):
-                shares_v[i] = bbh.share_key_gen(i, SK[i], identity, PK, VK[i])
+                shares_v[i] = bbh.share_key_gen(i, SK[i], identity, PK, VK[i], temp=temp)
                 # Verify share
-                valid = bbh.share_verify(identity, shares_v[i], i, VK, PK)
+                valid = bbh.share_verify(identity, shares_v[i], i, VK, PK, temp=temp)
                 assert valid is True
             dID_v = bbh.combine(shares_v, PK)
             bbh_extract_verified_times.append(time.perf_counter() - t0)
@@ -315,7 +341,7 @@ def print_markdown_results(primitive_res: Dict[str, float], protocol_res: Dict[s
 if __name__ == "__main__":
     prim_res = benchmark_primitives()
     configs = [(3, 2), (3, 3), (5, 3), (5, 5), (7, 4), (7, 7), (10, 5), (10, 10)]
-    prot_res = benchmark_protocols(configs, t_p=prim_res["T_p"], trials=2)
+    prot_res = benchmark_protocols(configs, trials=2)
     
     raw_data = {
         "primitives": prim_res,
