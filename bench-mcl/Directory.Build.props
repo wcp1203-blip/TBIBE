@@ -1,0 +1,6 @@
+<Project>
+  <!-- Separate intermediate folders, so the timing and the counting build never share compiled files. -->
+  <PropertyGroup Condition="'$(Count)' == 'true'">
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)obj-count/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

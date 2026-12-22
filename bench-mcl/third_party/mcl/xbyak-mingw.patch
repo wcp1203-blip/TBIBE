@@ -1,0 +1,11 @@
+--- a/src/xbyak/xbyak_util.h
++++ b/src/xbyak/xbyak_util.h
+@@ -1426,7 +1426,7 @@
+ 				cpu.coreType = Standard;
+ 			} else {
+ #if XBYAK_WINSDK_HAS_EFFICIENCY_CLASS
+-				cpu.coreType = core.EfficiencyClass > 0 ? Performance : Efficient;
++				cpu.coreType = core.Reserved[0] > 0 ? Performance : Efficient;
+ #else
+ 				cpu.coreType = getCoreTypeForAffinity(core.GroupMask[0]);
+ #endif

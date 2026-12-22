@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Two executables come from this project:
+         dotnet build -c Release                 timing build (no counters compiled in)
+         dotnet build -c Release -p:Count=true   counting build (operation counters, no timing) -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>TbibeBench</RootNamespace>
+    <AssemblyName>TbibeBench</AssemblyName>
+    <PlatformTarget>x64</PlatformTarget>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Optimize>true</Optimize>
+    <!-- Full JIT optimisation on the first call, so timings do not drift with tiering. -->
+    <TieredCompilation>false</TieredCompilation>
+    <TieredPGO>false</TieredPGO>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Count)' == 'true'">
+    <DefineConstants>$(DefineConstants);COUNT</DefineConstants>
+    <AssemblyName>TbibeCount</AssemblyName>
+    <OutputPath>bin-count/</OutputPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Count)' != 'true'">
+    <OutputPath>bin/</OutputPath>
+  </PropertyGroup>
+  <PropertyGroup>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="src/*.cs" />
+    <Compile Include="third_party/mcl/mcl.cs" />
+    <PackageReference Include="libsodium" Version="1.0.20" />
+    <None Include="native/win-x64/mcl.dll" Link="mcl.dll" CopyToOutputDirectory="PreserveNewest" Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <None Include="native/linux-x64/libmcl.so" Link="libmcl.so" CopyToOutputDirectory="PreserveNewest" Condition="$([MSBuild]::IsOSPlatform('Linux'))" />
+  </ItemGroup>
+</Project>
