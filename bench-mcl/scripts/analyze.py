@@ -81,6 +81,18 @@ def kgc(d, scheme, cfg="-", deser=True):
 def ica(d, n=0, k=0): return d("TBIBE", "cert_k", "ICA", n=n, k=k) if n else d("E17", "cert", "ICA")
 
 
+def read_system(d, scheme, cfg="-", check=False):
+    """Reading the published system values that key retrieval uses. TB-IBE retrieval uses none: Y serves encryption."""
+    if scheme == "TBIBE": return np.zeros(d.rounds)
+    x = d(scheme, "read_params_system", "user", cfg)
+    return x + d("E17", "read_params_key_check", "user") if check else x
+
+
+def first_tb(d, n, k, b): return tb_user(d, n, k, 1, b) + read_system(d, "TBIBE") + d("TBIBE", "read_params_k", "user", n=n, k=k)
+def first_bbh(d, c, n, k): return bbh_user(d, c, n, k, 1) + read_system(d, "BBH", c) + d("BBH", "read_params_k", "user", c, 0, n, k)
+def first_e17(d, check): return e17_user(d, check) + read_system(d, "E17", check=check)
+
+
 DKG = ("dkg_commit", "dkg_shares", "dkg_serialize", "dkg_receive", "dkg_verify", "dkg_publish")
 
 
@@ -159,10 +171,13 @@ def composites(d):
                 for ds in (True, False): add("user_extraction", "BBH", c, lv, n, k, "" if ds else "no_deser", bbh_user(d, c, n, k, lv, ds))
                 for how, nm in ((np.sum, "sequential"), (np.max, "parallel")): add("end_to_end_" + nm, "BBH", c, lv, n, k, "", kgc_draws(kgc(d, "BBH", c), k, how) + bbh_user(d, c, n, k, lv))
         add("setup_all_parties", "TBIBE", "-", "", n, k, "", setup_total(d, "TBIBE", n, k)); add("one_off_binding", "TBIBE", "-", "", n, k, "5b", d("TBIBE", "binding_5b", "verifier", n=n, k=k)); add("one_off_binding", "TBIBE", "-", "", n, k, "5c", d("TBIBE", "binding_5c", "verifier", n=n, k=k))
+        for b in BIND: add("first_retrieval", "TBIBE", "-", 1, n, k, b, first_tb(d, n, k, b))
+        for c in CFG: add("first_retrieval", "BBH", c, 1, n, k, "", first_bbh(d, c, n, k))
         add("precompute_level2", "TBIBE", "-", 2, n, k, "all n KGCs", d("TBIBE", "precompute", "anyone", level=2, n=n, k=k)); add("precompute_tables", "TBIBE", "-", "", n, k, "all n KGCs", d("TBIBE", "precompute_tables", "anyone", n=n, k=k))
         for c in CFG: add("precompute_level2", "BBH", c, 2, n, k, "all n KGCs", d("BBH", "precompute", "anyone", c, 2, n, k))
         for c in CFG: add("setup_all_parties", "BBH", c, "", n, k, "dealer", setup_total(d, "BBH", n, k, c))
         for c in "CD": add("setup_all_parties", "BBH+DKG", c, "", n, k, "our extension", setup_total(d, "BBH+DKG", n, k, c))
+    for chk in (False, True): add("first_retrieval", "E17", "-", 1, "", "", ("with" if chk else "no") + "_key_check", first_e17(d, chk))
     add("precompute_level1_user", "E17", "-", "", "", "", "", d("E17", "precompute_level1", "user"))
     for c in CFG: add("precompute_level1_user", "BBH", c, "", "", "", "", d("BBH", "precompute_level1", "user", c))
     table(d.dir / "break_even.csv", ["scheme", "config", "n", "k", "precomputation", "cost_ns", "saving_per_retrieval_ns", "retrievals_to_recover"], [[*x[:5], f"{x[5]:.1f}", f"{x[6]:.1f}", f"{x[7]:.1f}" if x[7] else "never"] for x in break_even(d)])
@@ -180,6 +195,8 @@ def ratios(d, boot):
         for lv in (1, 2):
             for n, k in NK:
                 for b in BIND: add("user_extraction_" + b, "BBH", c, lv, n, k, tb_user(d, n, k, lv, b), bbh_user(d, c, n, k, lv), False)
+        for n, k in NK:
+            for b in BIND: add("first_retrieval_" + b, "BBH", c, 1, n, k, first_tb(d, n, k, b), first_bbh(d, c, n, k), False)
     table(d.dir / "ratios.csv", ["item", "opponent", "config", "level", "n", "k", "ratio", "ci_low", "ci_high", "verdict"], rows); return rows
 
 
@@ -254,7 +271,12 @@ def report(d, rat, cons):
     L += ["## One-party operations", "", md(["scheme", "single KGC (incl. reading and writing messages)", "encrypt", "decrypt"], [["E-17", us(np.median(kgc(d, "E17"))), us(np.median(d("E17", "encrypt", "owner"))), us(np.median(d("E17", "decrypt", "user")))], ["TB-IBE", us(np.median(kgc(d, "TBIBE"))), us(np.median(d("TBIBE", "encrypt", "owner"))), us(np.median(d("TBIBE", "decrypt", "user")))]] + [[f"BBH {c}", us(np.median(kgc(d, "BBH", c))), us(np.median(d("BBH", "encrypt", "owner", c))), " / ".join(us(np.median(d("BBH", "decrypt_" + t, "user", c))) for t in ("full", "ctcheck", "plain"))] for c in CFG]), "Encryption and decryption exclude (de)serialisation of the ciphertext in all schemes. BBH decryption: as in the original / ciphertext check only / no checks.", ""]
     for lv in (1, 2):
         L += [f"## User key retrieval, precomputation level {lv} (incl. deserialisation)", "", md(["(n,k)", "TB-IBE 5a", "TB-IBE 5a, batch", "TB-IBE 5b or 5c", "BBH A", "BBH B", "BBH C", "BBH D"], [[f"({n},{k})"] + [us(np.median(tb_user(d, n, k, lv, b))) for b in BIND] + [us(np.median(bbh_user(d, c, n, k, lv))) for c in CFG] for n, k in NK]), f"E-17: {us(np.median(e17_user(d, False)))} without and {us(np.median(e17_user(d, True)))} with the optional key check.", ""]
-    L += ["5a: the user checks k commitments in every retrieval. 5a, batch: the same k commitments in one randomised batch. 5b or 5c: all n checked once, one by one (5b) or in one batch (5c); that one-off cost is not in this table. Level 1 precomputes system constants only, level 2 also the values of every KGC; the cost of level 2 is in the next table, not in this one.", "", "## Cost of the per-KGC precomputation", "", "For all n KGCs, and the number of retrievals after which it pays off. A user who retrieves one key does not recover it unless the number is below 1.", "", md(["scheme", "(n,k)", "precomputation", "cost", "saved per retrieval", "retrievals to recover"], [[f"{x[0]} {x[1]}".replace(" -", ""), f"({x[2]},{x[3]})", x[4], us(x[5]), us(x[6]), f"{x[7]:.1f}" if x[7] else "never"] for x in be]), f"Level 1 on the user side: E-17 {us(np.median(d('E17', 'precompute_level1', 'user')))}, BBH " + ", ".join(f"{c} {us(np.median(d('BBH', 'precompute_level1', 'user', c)))}" for c in CFG) + ", TB-IBE none. Lines and tables of the generators are treated as constants of the library in all schemes.", "", "## Set-up, all parties", "", "Includes reading and writing the messages between the parties, with the subgroup check of every received element. Reading published parameters is not included for any scheme.", "", md(["(n,k)", "TB-IBE DKG", "5b, one-off", "5c, one-off", "BBH dealer C", "BBH dealer D", "BBH+DKG C (our extension)", "BBH+DKG D (our extension)"], [[f"({n},{k})", us(np.median(setup_total(d, "TBIBE", n, k))), us(np.median(d("TBIBE", "binding_5b", "verifier", n=n, k=k))), us(np.median(d("TBIBE", "binding_5c", "verifier", n=n, k=k))), *[us(np.median(setup_total(d, "BBH", n, k, c))) for c in "CD"], *[us(np.median(setup_total(d, "BBH+DKG", n, k, c))) for c in "CD"]] for n, k in NK])]
+    L += ["5a: the user checks k commitments in every retrieval. 5a, batch: the same k commitments in one randomised batch. 5b or 5c: all n checked once, one by one (5b) or in one batch (5c); that one-off cost is not in this table. Level 1 precomputes system constants only, level 2 also the values of every KGC; the cost of level 2 is in the next table, not in this one.", "", "## Cost of the per-KGC precomputation", "", "For all n KGCs, and the number of retrievals after which it pays off. A user who retrieves one key does not recover it unless the number is below 1.", "", md(["scheme", "(n,k)", "precomputation", "cost", "saved per retrieval", "retrievals to recover"], [[f"{x[0]} {x[1]}".replace(" -", ""), f"({x[2]},{x[3]})", x[4], us(x[5]), us(x[6]), f"{x[7]:.1f}" if x[7] else "never"] for x in be]), f"Level 1 on the user side: E-17 {us(np.median(d('E17', 'precompute_level1', 'user')))}, BBH " + ", ".join(f"{c} {us(np.median(d('BBH', 'precompute_level1', 'user', c)))}" for c in CFG) + ", TB-IBE none. Lines and tables of the generators are treated as constants of the library in all schemes.",
+          "", "## Reading published parameters, and the first retrieval", "", "One-off cost of each user, with the subgroup check of every element; it is not part of any other table. System values are those used by key retrieval: Y1 in E-17 (and Y2 for the optional key check); g1, h1 in the group of F and g2 in BBH; none in TB-IBE. Values per KGC are v_i and w_i in TB-IBE and u_i in BBH. Checking that the G1 and G2 copies in BBH agree is a separate item (copies_check).", "",
+          md(["(n,k)", "TB-IBE k / n", *[f"BBH {c} system + k / n" for c in CFG]], [[f"({n},{k})", " / ".join(us(np.median(d("TBIBE", "read_params_" + v, "user", n=n, k=k))) for v in "kn"), *[us(np.median(read_system(d, "BBH", c))) + " + " + " / ".join(us(np.median(d("BBH", "read_params_" + v, "user", c, 0, n, k))) for v in "kn") for c in CFG]] for n, k in NK]),
+          f"E-17: {us(np.median(read_system(d, 'E17')))}, with the key check {us(np.median(read_system(d, 'E17', check=True)))}.", "", "First retrieval = level 1 retrieval + reading the system values + reading the values of the k KGCs used. Level 1 tables are assumed to be supplied and are not included.", "",
+          md(["(n,k)", *["TB-IBE " + b for b in BIND], *["BBH " + c for c in CFG], *["ratio 5b / " + c for c in CFG]], [[f"({n},{k})", *[us(np.median(first_tb(d, n, k, b))) for b in BIND], *[us(np.median(first_bbh(d, c, n, k))) for c in CFG], *[f"{np.median(first_tb(d, n, k, '5b')) / np.median(first_bbh(d, c, n, k)):.3f}" for c in CFG]] for n, k in NK]),
+          f"E-17: {us(np.median(first_e17(d, False)))} without and {us(np.median(first_e17(d, True)))} with the optional key check. Intervals and verdicts for all variants are under first_retrieval in the decision rule below.", "", "## Set-up, all parties", "", "Includes reading and writing the messages between the parties (for the BBH dealer: delivering SK_i to every KGC), with the subgroup check of every received element. Reading published parameters is not included for any scheme; see the table above.", "", md(["(n,k)", "TB-IBE DKG", "5b, one-off", "5c, one-off", "BBH dealer C", "BBH dealer D", "BBH+DKG C (our extension)", "BBH+DKG D (our extension)"], [[f"({n},{k})", us(np.median(setup_total(d, "TBIBE", n, k))), us(np.median(d("TBIBE", "binding_5b", "verifier", n=n, k=k))), us(np.median(d("TBIBE", "binding_5c", "verifier", n=n, k=k))), *[us(np.median(setup_total(d, "BBH", n, k, c))) for c in "CD"], *[us(np.median(setup_total(d, "BBH+DKG", n, k, c))) for c in "CD"]] for n, k in NK])]
     g = defaultdict(list)
     for r in rat: g[(r[0], r[1], r[2], r[3])].append(r)
     L += ["## Decision rule", "", f"Ratio = TB-IBE / opponent, 95 % bootstrap interval. Faster: upper bound < {LOW}. Slower: lower bound > {HIGH}. Similar (E-17 only): interval within [{LOW}, {HIGH}]. A general statement needs the same verdict for all eight (n,k).", "", md(["item", "opponent", "level", "ratio range", "verdicts", "same for all"], [[k[0], f"{k[1]} {k[2]}".replace(" -", ""), k[3], f"{min(float(x[6]) for x in v):.3f} to {max(float(x[6]) for x in v):.3f}", ", ".join(f"{sum(x[9] == s for x in v)} {s}" for s in ("faster", "similar", "no conclusion", "slower") if any(x[9] == s for x in v)), "yes" if len({x[9] for x in v}) == 1 else "no"] for k, v in g.items()])]

@@ -22,6 +22,10 @@ namespace TbibeBench
             for (int i = 0; i < a.Length; i += 2) { int c = (int)a[i + 1]; if (c == 0) continue; d.TryGetValue((string)a[i], out int v); d[(string)a[i]] = v + c; }
             return d;
         }
+        static byte[] Bytes(in G1 x) { var b = new byte[48]; O.Ser(b, x); return b; }
+        static byte[] Bytes(in G2 x) { var b = new byte[96]; O.Ser(b, x); return b; }
+        static G1 in1; static G2 in2;
+        static bool Read(byte[] b) => b.Length == 48 ? O.De(ref in1, b) : O.De(ref in2, b);
         static int LagMul(int k) => k * (2 * k - 3);
 
         public static List<Item> Build(Fixture[] fx, Emura e17, Params pp)
@@ -59,6 +63,11 @@ namespace TbibeBench
             Fix("E17", '-', "owner", "encrypt", () => { e17.Encrypt(ref h2, ref t, f0.R.id, f0.R.M, f0.R.r); return true; }, F("H1", 1, "E1", 1, "E2f", 1, "ML(0,1)", 1, "FE", 1, "AT", 1));
             Fix("E17", '-', "user", "decrypt", () => { e17.Decrypt(ref m, eSk[qi], eC0[qi], eC1[qi]); return m.Equals(f0.R.M); }, F("ML(1,0)", 1, "FE", 1, "AT", 1), pick);
 
+            // Published values are read once by each user, with the subgroup check. "system" holds what key retrieval itself needs.
+            byte[] y1B = Bytes(e17.Y1), y2B = Bytes(e17.Y2);
+            Fix("E17", '-', "user", "read_params_system", () => O.De(ref g, y1B), F());
+            Fix("E17", '-', "user", "read_params_key_check", () => O.De(ref h2, y2B), F());
+
             // ---- TB-IBE, parts that do not depend on (n,k)
             var tb0 = f0.tb;
             Fix("TBIBE", '-', "KGC", "issue_verify", () => tb0.VerifyCert(f0.R.cert[0]), F("Vrfy", 1));
@@ -82,6 +91,9 @@ namespace TbibeBench
                 Fix("BBH", cf, "KGC", "ser_response", () => { if (b.W0in1) O.Ser(s0, raw.w0_1); else O.Ser(s0, raw.w0_2); if (b.W1in1) O.Ser(s1, raw.w1_1); else O.Ser(s1, raw.w1_2); return true; }, F(), () => b.Issue(ref raw, 1, f0.R.id, f0.R.rB[0]));
                 Fix("BBH", cf, "user", "precompute_level1", () => { b.RebuildUserLevel1(); return true; }, F(b.W1in1 ? "Tab2" : "Tab1", 1, "P", b.W0in1 ? 0 : 1), slow: true);
                 bool fIn1 = !b.W1in1;
+                // F needs g1 and h1 in one group; the share check also needs g2. The other copies serve encryption and decryption only.
+                byte[][] ps = { fIn1 ? Bytes(b.g1) : Bytes(b.g1h), fIn1 ? Bytes(b.h1) : Bytes(b.h1h), a1 ? Bytes(b.q1) : Bytes(b.q2) };
+                Fix("BBH", cf, "user", "read_params_system", () => Read(ps[0]) & Read(ps[1]) & Read(ps[2]), F());
                 Fix("BBH", cf, "user", "prepare_F", () => { b.PrepareF(f0.R.id); return true; }, fIn1 ? F("E1f", 1, "A1", 1, "Norm1", 1) : F("E2f", 1, "A2", 1, "Norm2", 1, "P", 1), inner: 4);
                 Fix("BBH", cf, "user", "prepare_F_point", () => { b.PrepareF(f0.R.id, false); return true; }, fIn1 ? F("E1f", 1, "A1", 1, "Norm1", 1) : F("E2f", 1, "A2", 1, "Norm2", 1), inner: 4);
                 Fix("BBH", cf, "user", "final_check", () => b.FinalCheck(f0.R.key[c]), F(cf is 'A' or 'D' ? "ML(1,1)" : "ML(2,0)", 1, "FE", 1), () => b.PrepareF(f0.R.id));
@@ -120,6 +132,9 @@ namespace TbibeBench
                 if (n != k) Add("TBIBE", '-', 0, "ICA", "cert_n", () => { tb.IcaCert(cs, n, f.R.id, f.R.td); return true; }, F("H1", 1, "E1f", n, "A1", n, "Sign", n));
                 Add("TBIBE", '-', 0, "user", "deser_cert", () => { bool ok = true; for (int a = 0; a < k; a++) ok &= O.De(ref tmp1[0], f.certs[a].ub) & O.De(ref tz, f.R.tdB[f.T[a] - 1]); return ok; }, F());
                 Add("TBIBE", '-', 0, "user", "deser_shares", () => { bool ok = true; for (int a = 0; a < k; a++) ok &= O.De(ref tmp1[0], f.R.muB[f.T[a] - 1]); return ok; }, F());
+                byte[][] vB = Array.ConvertAll(tb.v, x => Bytes(x)), wB = Array.ConvertAll(tb.w, x => Bytes(x));
+                Add("TBIBE", '-', 0, "user", "read_params_k", () => { bool ok = true; foreach (int i in f.T) ok &= Read(vB[i - 1]) & Read(wB[i - 1]); return ok; }, F());
+                Add("TBIBE", '-', 0, "user", "read_params_n", () => { bool ok = true; for (int i = 0; i < n; i++) ok &= Read(vB[i]) & Read(wB[i]); return ok; }, F());
                 for (int lvl = 1; lvl <= 2; lvl++)
                 {
                     int lv = lvl; string ml = lv == 1 ? "ML(1,1)" : "ML(0,2)";
@@ -150,6 +165,9 @@ namespace TbibeBench
                         int lv = lvl; string ml = lv == 1 ? (cf is 'A' or 'C' ? "ML(2,1)" : "ML(1,2)") : cf switch { 'C' => "ML(2,0)", 'D' => "ML(0,2)", _ => "ML(1,1)" };
                         Add("BBH", cf, lv, "user", "share_check", () => b.CheckShares(f.sh[c], f.T, lv), F(ml, k, "FE", k), pf);
                     }
+                    byte[][] uB = b.Uin1 ? Array.ConvertAll(b.u1, x => Bytes(x)) : Array.ConvertAll(b.u2, x => Bytes(x));
+                    Add("BBH", cf, 0, "user", "read_params_k", () => { bool ok = true; foreach (int i in f.T) ok &= Read(uB[i - 1]); return ok; }, F());
+                    Add("BBH", cf, 0, "user", "read_params_n", () => { bool ok = true; for (int i = 0; i < n; i++) ok &= Read(uB[i]); return ok; }, F());
                     int m1 = (b.W0in1 ? 1 : 0) + (b.W1in1 ? 1 : 0), u = b.Uin1 ? 1 : 0;
                     Add("BBH", cf, 0, "user", "combine", () => { b.Combine(ref key, f.sh[c], f.T); return true; }, F("Zmul", LagMul(k), "Zinv", k, $"M1({k})", m1, $"M2({k})", 2 - m1));
                     Add("BBH", cf, 0, "user", "batch_check", () => b.BatchShares(f.sh[c], f.T, f.rhoK), F($"M1s({k})", m1 + u, $"M2s({k})", 3 - m1 - u, "ML(2,1)", 1, "FE", 1), pf);
