@@ -28,6 +28,8 @@ if ($info.on_battery) { Write-Host "WARNING: running on battery; plug in the pow
 
 Step "tests, microbenchmarks and timings" { dotnet bin\TbibeBench.dll bench --rounds $Rounds --slow-rounds $SlowRounds --out $Out }
 if (Get-Command python -ErrorAction SilentlyContinue) {
+  # Windows PowerShell 5.1 turns redirected stderr into an error under "Stop".
+  $ErrorActionPreference = "Continue"
   python -c "import numpy, matplotlib" 2>$null
   if ($LASTEXITCODE -eq 0) { Step "analysis and figures" { python scripts\analyze.py $Out } }
   else { Write-Host "Python lacks numpy or matplotlib: python -m pip install -r scripts\requirements.txt, then python scripts\analyze.py $Out" }

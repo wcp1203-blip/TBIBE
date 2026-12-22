@@ -40,7 +40,7 @@ namespace TbibeBench
         public static void RunDkg(Params pp, DkgKgc[] s)
         {
             foreach (var x in s) { x.Commit(pp); x.Shares(); } DkgKgc.Deliver(s);
-            foreach (var x in s) { if (!x.VerifyShares(pp, s)) throw new Exception("DKG share rejected"); x.Publish(pp, s); }
+            foreach (var x in s) { if (!x.VerifyShares(pp)) throw new Exception("DKG share rejected"); x.Publish(pp); }
         }
         public static G1 Via(G1 x, byte[] b) { O.Ser(b, x); G1 y = default; if (!O.De(ref y, b)) throw new Exception("G1 round trip"); return y; }
         public static G2 Via(G2 x, byte[] b) { O.Ser(b, x); G2 y = default; if (!O.De(ref y, b)) throw new Exception("G2 round trip"); return y; }

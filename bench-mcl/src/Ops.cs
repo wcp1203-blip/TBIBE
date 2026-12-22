@@ -74,6 +74,11 @@ namespace TbibeBench
         public static void E1s(ref G1 z, in G1 x, in Fr e) { C("E1s"); mclBnG1_mul(ref z, x, e); }
         public static void M1s(ref G1 z, G1[] x, Fr[] e, int n) { C($"M1s({n})"); mclBnG1_mulVec(ref z, x, e, n); }
         public static void M2s(ref G2 z, G2[] x, Fr[] e, int n) { C($"M2s({n})"); mclBnG2_mulVec(ref z, x, e, n); }
+        // Conversion to affine coordinates (one field inversion), and construction of one fixed-base table.
+        public static void Norm1(ref G1 z) { C("Norm1"); mclBnG1_normalize(ref z, z); }
+        public static void Norm2(ref G2 z) { C("Norm2"); mclBnG2_normalize(ref z, z); }
+        public static void Tab1(Table1 t, in G1 x) { C("Tab1"); t.Build(x); }
+        public static void Tab2(Table2 t, in G2 x) { C("Tab2"); t.Build(x); }
         public static void H1(ref G1 z, byte[] m) { C("H1"); mclBnG1_hashAndMapTo(ref z, m, m.Length); }
         public static void H2(ref G2 z, byte[] m) { C("H2"); mclBnG2_hashAndMapTo(ref z, m, m.Length); }
 

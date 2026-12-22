@@ -50,38 +50,55 @@ def e17_user(d, check, deser=True):
     return x
 
 
+BIND = ("5a", "5a-batch", "5b")          # 5c replaces 5b as the one-off check, so retrieval after 5c costs the same as after 5b
+
+
 def tb_user(d, n, k, level, binding, deser=True):
-    """User side of one key retrieval. binding: '5a' every retrieval, '5b' none here (one-off), '5c' batch of n every retrieval."""
+    """User side of one key retrieval. '5a': k separate commitment checks; '5a-batch': the same k in one batch; '5b': none here (one-off check)."""
     g = lambda p, l=0, role="user": d("TBIBE", p, role, level=l, n=n, k=k)
-    x = g("combine").copy()
-    if level == 1:
-        x += g("unblind", 1) + (g("share_check_and_5a", 1) if binding == "5a" else g("share_check", 1))
-    else:
-        msm, tab = g("unblind", 1), g("unblind", 2)
-        x += (tab if np.median(tab) < np.median(msm) else msm) + g("share_check", 2)
-        if binding == "5a": x += g("binding_5a", 2)
-    if binding == "5c": x += g("binding_5c", role="verifier")
-    if deser: x += g("deser_cert") + g("deser_shares")
+    x = g("combine") + g("unblind")
+    if level == 1 and binding == "5a": x = x + g("share_check_and_5a", 1)
+    else: x = x + g("share_check", level) + (g("binding_5a", level) if binding == "5a" else 0)
+    if binding == "5a-batch": x = x + g("binding_5a_batch")
+    if deser: x = x + g("deser_cert") + g("deser_shares")
     return x
 
 
 def bbh_user(d, c, n, k, level, deser=True):
-    x = d("BBH", "prepare_F", "user", c) + d("BBH", "share_check", "user", c, level, n, k) + d("BBH", "combine", "user", c, 0, n, k)
+    # The lines of F are needed unless the level 1 check in B and D runs as one loop over plain points.
+    lines = level == 2 or c in "AC" or d.env["split_ML(1,2)"] != "AllVariable"
+    x = d("BBH", "prepare_F" if lines else "prepare_F_point", "user", c) + d("BBH", "share_check", "user", c, level, n, k) + d("BBH", "combine", "user", c, 0, n, k)
     return x + d("BBH", "deser_shares", "user", c, 0, n, k) if deser else x
 
 
 def kgc(d, scheme, cfg="-", deser=True):
-    if scheme == "BBH": return d("BBH", "issue", "KGC", cfg)
-    x = d(scheme, "issue_verify", "KGC") + d(scheme, "issue_exp", "KGC")
-    return x + d(scheme, "deser_request", "KGC") if deser else x
+    """One KGC answering one request. deser: also read the request and write the response."""
+    x = d("BBH", "issue", "KGC", cfg) if scheme == "BBH" else d(scheme, "issue_verify", "KGC") + d(scheme, "issue_exp", "KGC")
+    if deser: x = x + d(scheme, "ser_response", "KGC", cfg) + (0 if scheme == "BBH" else d(scheme, "deser_request", "KGC"))
+    return x
 
 
 def ica(d, n=0, k=0): return d("TBIBE", "cert_k", "ICA", n=n, k=k) if n else d("E17", "cert", "ICA")
 
 
+DKG = ("dkg_commit", "dkg_shares", "dkg_serialize", "dkg_receive", "dkg_verify", "dkg_publish")
+
+
 def setup_total(d, scheme, n, k, cfg="-"):
-    if scheme == "BBH": return d("BBH", "setup", "dealer", cfg, 0, n, k)
-    return sum(d(scheme, p, "all_kgcs", cfg, 0, n, k) for p in ("dkg_commit", "dkg_shares", "dkg_verify", "dkg_publish"))
+    """Computation of all parties, including reading and writing the messages between them."""
+    if scheme == "BBH": return d("BBH", "setup", "dealer", cfg, 0, n, k) + d("BBH", "key_delivery", "dealer", cfg, 0, n, k)
+    return sum(d(scheme, p, "all_kgcs", cfg, 0, n, k) for p in DKG)
+
+
+def break_even(d):
+    """Cost of the per-KGC precomputation for all n KGCs, saving per retrieval, and retrievals needed to recover it."""
+    med = lambda x: float(np.median(x)); rows = []
+    for n, k in NK:
+        g = lambda p, l=0, role="user": d("TBIBE", p, role, level=l, n=n, k=k)
+        for b in BIND: rows.append(["TBIBE", "-", n, k, "level 2, " + b, med(g("precompute", 2, "anyone")), med(tb_user(d, n, k, 1, b)) - med(tb_user(d, n, k, 2, b))])
+        rows.append(["TBIBE", "-", n, k, "tables of w_i", med(g("precompute_tables", 0, "anyone")), med(g("unblind")) - med(g("unblind_tables"))])
+        for c in CFG: rows.append(["BBH", c, n, k, "level 2", med(d("BBH", "precompute", "anyone", c, 2, n, k)), med(bbh_user(d, c, n, k, 1)) - med(bbh_user(d, c, n, k, 2))])
+    return [[*r, r[5] / r[6] if r[6] > 0 else None] for r in rows]
 
 
 # ---------------------------------------------------------------- statistics
@@ -135,15 +152,20 @@ def composites(d):
         add("end_to_end", "E17", "-", "", "", "", ("with" if chk else "no") + "_key_check", ica(d) + kgc(d, "E17") + e17_user(d, chk))
     for n, k in NK:
         for lv in (1, 2):
-            for b in ("5a", "5b", "5c"):
+            for b in BIND:
                 for ds in (True, False): add("user_extraction", "TBIBE", "-", lv, n, k, b + ("" if ds else "/no_deser"), tb_user(d, n, k, lv, b, ds))
                 for how, nm in ((np.sum, "sequential"), (np.max, "parallel")): add("end_to_end_" + nm, "TBIBE", "-", lv, n, k, b, ica(d, n, k) + kgc_draws(kgc(d, "TBIBE"), k, how) + tb_user(d, n, k, lv, b))
             for c in CFG:
                 for ds in (True, False): add("user_extraction", "BBH", c, lv, n, k, "" if ds else "no_deser", bbh_user(d, c, n, k, lv, ds))
                 for how, nm in ((np.sum, "sequential"), (np.max, "parallel")): add("end_to_end_" + nm, "BBH", c, lv, n, k, "", kgc_draws(kgc(d, "BBH", c), k, how) + bbh_user(d, c, n, k, lv))
         add("setup_all_parties", "TBIBE", "-", "", n, k, "", setup_total(d, "TBIBE", n, k)); add("one_off_binding", "TBIBE", "-", "", n, k, "5b", d("TBIBE", "binding_5b", "verifier", n=n, k=k)); add("one_off_binding", "TBIBE", "-", "", n, k, "5c", d("TBIBE", "binding_5c", "verifier", n=n, k=k))
+        add("precompute_level2", "TBIBE", "-", 2, n, k, "all n KGCs", d("TBIBE", "precompute", "anyone", level=2, n=n, k=k)); add("precompute_tables", "TBIBE", "-", "", n, k, "all n KGCs", d("TBIBE", "precompute_tables", "anyone", n=n, k=k))
+        for c in CFG: add("precompute_level2", "BBH", c, 2, n, k, "all n KGCs", d("BBH", "precompute", "anyone", c, 2, n, k))
         for c in CFG: add("setup_all_parties", "BBH", c, "", n, k, "dealer", setup_total(d, "BBH", n, k, c))
         for c in "CD": add("setup_all_parties", "BBH+DKG", c, "", n, k, "our extension", setup_total(d, "BBH+DKG", n, k, c))
+    add("precompute_level1_user", "E17", "-", "", "", "", "", d("E17", "precompute_level1", "user"))
+    for c in CFG: add("precompute_level1_user", "BBH", c, "", "", "", "", d("BBH", "precompute_level1", "user", c))
+    table(d.dir / "break_even.csv", ["scheme", "config", "n", "k", "precomputation", "cost_ns", "saving_per_retrieval_ns", "retrievals_to_recover"], [[*x[:5], f"{x[5]:.1f}", f"{x[6]:.1f}", f"{x[7]:.1f}" if x[7] else "never"] for x in break_even(d)])
     table(d.dir / "composites.csv", ["quantity", "scheme", "config", "level", "n", "k", "variant", "median_ns", "q1_ns", "q3_ns"], rows)
 
 
@@ -157,11 +179,11 @@ def ratios(d, boot):
         for tier in ("full", "ctcheck", "plain"): add("decrypt_vs_" + tier, "BBH", c, "", "", "", d("TBIBE", "decrypt", "user"), d("BBH", "decrypt_" + tier, "user", c), False)
         for lv in (1, 2):
             for n, k in NK:
-                for b in ("5a", "5b", "5c"): add("user_extraction_" + b, "BBH", c, lv, n, k, tb_user(d, n, k, lv, b), bbh_user(d, c, n, k, lv), False)
+                for b in BIND: add("user_extraction_" + b, "BBH", c, lv, n, k, tb_user(d, n, k, lv, b), bbh_user(d, c, n, k, lv), False)
     table(d.dir / "ratios.csv", ["item", "opponent", "config", "level", "n", "k", "ratio", "ci_low", "ci_high", "verdict"], rows); return rows
 
 
-CALLS = {"E1f": 33, "E2f": 33, "ETf": 48, "e1": 5, "e2": 5}       # native calls inside one operation (typical); all others are one call
+CALLS = {"E1f": 33, "E2f": 33, "ETf": 48, "e1": 5, "e2": 5, "Tab1": 4097, "Tab2": 4097}       # native calls inside one operation (typical); all others are one call
 
 
 def consistency(d):
@@ -192,39 +214,47 @@ def figures(d):
     def save(fig, name): fig.savefig(out / f"{name}.pdf"); fig.savefig(out / f"{name}.png", dpi=300); plt.close(fig)
     ms = lambda x: float(np.median(x)) / 1e6
 
-    def fig1(level, name):
-        fig, ax = plt.subplots(figsize=(3.5, 3.1), layout="constrained")
-        for lab, f, mk, ls, col in (("TB-IBE, check every time", lambda n, k: tb_user(d, n, k, level, "5a"), "o", "-", "k"), ("TB-IBE, check at set-up", lambda n, k: tb_user(d, n, k, level, "5b"), "s", "--", "k"), ("BBH, configuration C", lambda n, k: bbh_user(d, "C", n, k, level), "^", "-.", grey), ("BBH, configuration D", lambda n, k: bbh_user(d, "D", n, k, level), "v", ":", grey)):
+    TITLE = {1: "(a) System constants only", 2: "(b) Per-KGC values precomputed"}
+    def panels(draw, name, ylabel):
+        """Both precomputation levels side by side on one scale."""
+        fig, axes = plt.subplots(1, 2, figsize=(7.16, 2.9), sharey=True, layout="constrained")
+        for ax, level in zip(axes, (1, 2)): draw(ax, level); ax.set_title(TITLE[level], fontsize=8)
+        axes[0].set_ylabel(ylabel); h, l = axes[0].get_legend_handles_labels(); fig.legend(h, l, loc="outside lower center", ncols=4, frameon=False, handlelength=2.6, columnspacing=1.2); save(fig, name)
+
+    def fig1(ax, level):
+        for lab, f, mk, ls, col in (("TB-IBE, check every time", lambda n, k: tb_user(d, n, k, level, "5a"), "o", "-", "k"), ("TB-IBE, batch check every time", lambda n, k: tb_user(d, n, k, level, "5a-batch"), "D", (0, (3, 1, 1, 1, 1, 1)), "k"), ("TB-IBE, check at set-up", lambda n, k: tb_user(d, n, k, level, "5b"), "s", "--", "k"),
+                                    ("BBH, configuration C", lambda n, k: bbh_user(d, "C", n, k, level), "^", "-.", grey), ("BBH, configuration D", lambda n, k: bbh_user(d, "D", n, k, level), "v", ":", grey)):
             pts = sorted((k, ms(f(n, k))) for n, k in NK); ax.plot([p[0] for p in pts], [p[1] for p in pts], ls=ls, color=col); ax.plot([], [], marker=mk, ls=ls, color=col, label=lab)
             ax.plot([k for n, k in inner], [ms(f(n, k)) for n, k in inner], mk, color=col); ax.plot([k for n, k in full], [ms(f(n, k)) for n, k in full], mk, mfc="white", mec=col)
         ax.axhline(ms(e17_user(d, True)), color="0.6", ls=(0, (6, 2)), lw=0.8, label="E-17, with key check"); ax.axhline(ms(e17_user(d, False)), color="0.6", ls=(0, (1, 1)), lw=0.8, label="E-17, no key check")
-        ax.set(xlabel="Threshold k  (filled: n > k, open: n = k)", ylabel="User key retrieval time (ms)", xticks=[2, 3, 4, 5, 7, 10]); ax.set_ylim(bottom=0); fig.legend(loc="outside lower center", ncols=2, frameon=False, handlelength=2.6, columnspacing=1.0); save(fig, name)
+        ax.set(xlabel="Threshold k  (filled: n > k, open: n = k)", xticks=[2, 3, 4, 5, 7, 10]); ax.set_ylim(bottom=0)
 
-    def fig2(level, name, n=5, k=3):
-        fig, ax = plt.subplots(figsize=(3.5, 3.1), layout="constrained"); N = np.unique(np.round(np.logspace(0, 4, 41)).astype(int)); s = lambda *x: sum(ms(v) for v in x)
-        tb = lambda b: s(ica(d, n, k), tb_user(d, n, k, level, b)) + k * ms(kgc(d, "TBIBE")); tb0 = ms(setup_total(d, "TBIBE", n, k)); once = ms(d("TBIBE", "binding_5b", "verifier", n=n, k=k))
-        curves = [("TB-IBE, check every time", tb0, tb("5a"), "-", "k"), ("TB-IBE, check at set-up", tb0 + once, tb("5b"), "--", "k")] + [(f"BBH, configuration {c}", ms(setup_total(d, "BBH", n, k, c)), ms(bbh_user(d, c, n, k, level)) + k * ms(kgc(d, "BBH", c)), ls, grey) for c, ls in (("C", "-."), ("D", ":"))]
+    def fig2(ax, level, n=5, k=3):
+        """Level 2 assumes one device that serves all users, so its precomputation is paid once and added to the set-up."""
+        N = np.unique(np.round(np.logspace(0, 4, 41)).astype(int)); s = lambda *x: sum(ms(v) for v in x); pre = lambda sc, c="-": ms(d(sc, "precompute", "anyone", c, 2, n, k)) if level == 2 else 0
+        tb = lambda b: s(ica(d, n, k), tb_user(d, n, k, level, b)) + k * ms(kgc(d, "TBIBE")); tb0 = ms(setup_total(d, "TBIBE", n, k)) + pre("TBIBE"); once = min(ms(d("TBIBE", "binding_" + v, "verifier", n=n, k=k)) for v in ("5b", "5c"))
+        curves = [("TB-IBE, check every time", tb0, tb("5a"), "-", "k"), ("TB-IBE, check at set-up", tb0 + once, tb("5b"), "--", "k")] + [(f"BBH, configuration {c}", ms(setup_total(d, "BBH", n, k, c)) + pre("BBH", c), ms(bbh_user(d, c, n, k, level)) + k * ms(kgc(d, "BBH", c)), ls, grey) for c, ls in (("C", "-."), ("D", ":"))]
         curves.append(("E-17, no key check", ms(d("E17", "setup", "KGC")), s(ica(d), kgc(d, "E17"), e17_user(d, False)), (0, (6, 2)), "0.6"))
         for lab, a, b, ls, col in curves: ax.plot(N, (a + b * N) / 1e3, ls=ls, color=col, label=lab)
-        ax.set(xscale="log", yscale="log", xlabel=f"Number of users, (n,k) = ({n},{k})", ylabel="Cumulative computation (s)"); ax.set_xticks([1, 10, 100, 1000, 10000], ["1", "10", "100", "1k", "10k"]); fig.legend(loc="outside lower center", ncols=2, frameon=False, handlelength=2.6); save(fig, name)
+        ax.set(xscale="log", yscale="log", xlabel=f"Number of users, (n,k) = ({n},{k})"); ax.set_xticks([1, 10, 100, 1000, 10000], ["1", "10", "100", "1k", "10k"])
 
-    def rtt(name, n=5, k=3, level=2):
+    def rtt(name, n=5, k=3, level=1):
         fig, ax = plt.subplots(figsize=(3.5, 3.1), layout="constrained"); r = np.linspace(0, 50, 51); rows = []
         for lab, comp, trips, ls, col in (("TB-IBE, parallel", ica(d, n, k) + kgc_draws(kgc(d, "TBIBE"), k, np.max) + tb_user(d, n, k, level, "5b"), 2, "-", "k"), ("TB-IBE, sequential", ica(d, n, k) + kgc_draws(kgc(d, "TBIBE"), k, np.sum) + tb_user(d, n, k, level, "5b"), k + 1, "--", "k"),
                                           ("BBH D, parallel", kgc_draws(kgc(d, "BBH", "D"), k, np.max) + bbh_user(d, "D", n, k, level), 1, "-.", grey), ("BBH D, sequential", kgc_draws(kgc(d, "BBH", "D"), k, np.sum) + bbh_user(d, "D", n, k, level), k, ":", grey), ("E-17, no key check", ica(d) + kgc(d, "E17") + e17_user(d, False), 2, (0, (6, 2)), "0.6")):
             ax.plot(r, ms(comp) + trips * r, ls=ls, color=col, label=lab); rows.append([lab, n, k, level, f"{ms(comp):.4f}", trips])
         ax.set(xlabel=f"Assumed round-trip time (ms), (n,k) = ({n},{k})", ylabel="Estimated retrieval latency (ms)"); ax.set_ylim(bottom=0); fig.legend(loc="outside lower center", ncols=2, frameon=False, handlelength=2.6); save(fig, name)
         table(d.dir / "network_estimate.csv", ["scheme", "n", "k", "level", "measured_computation_ms", "round_trips (estimate = computation + round_trips x RTT)"], rows)
-    fig1(2, "fig1_user_extraction"); fig1(1, "figS1_user_extraction_level1"); fig2(2, "fig2_cumulative_cost"); fig2(1, "figS2_cumulative_cost_level1"); rtt("figS3_network_estimate")
+    panels(fig1, "fig1_user_extraction", "User key retrieval time (ms)"); panels(fig2, "fig2_cumulative_cost", "Cumulative computation (s)"); rtt("figS1_network_estimate")
 
 
 def report(d, rat, cons):
-    e = d.env; L = ["# Results summary", "", "Generated by scripts/analyze.py. Times are medians in microseconds unless stated. No statement here goes beyond the files in this folder.", "", "## Environment", ""]
+    e = d.env; be = break_even(d); L = ["# Results summary", "", "Generated by scripts/analyze.py. Times are medians in microseconds unless stated. No statement here goes beyond the files in this folder.", "", "## Environment", ""]
     L.append(md(["item", "value"], [[k, e[k]] for k in ("cpu", "os", "dotnet", "mcl_version", "libsodium_version", "pinned_core", "priority", "threads", "rounds", "slow_rounds", "seed", "split_ML(1,2)", "split_ML(2,1)", "warmup_items_at_cap") if k in e]))
-    L += ["## One-party operations", "", md(["scheme", "single KGC (incl. deserialisation)", "encrypt", "decrypt"], [["E-17", us(np.median(kgc(d, "E17"))), us(np.median(d("E17", "encrypt", "owner"))), us(np.median(d("E17", "decrypt", "user")))], ["TB-IBE", us(np.median(kgc(d, "TBIBE"))), us(np.median(d("TBIBE", "encrypt", "owner"))), us(np.median(d("TBIBE", "decrypt", "user")))]] + [[f"BBH {c}", us(np.median(kgc(d, "BBH", c))), us(np.median(d("BBH", "encrypt", "owner", c))), " / ".join(us(np.median(d("BBH", "decrypt_" + t, "user", c))) for t in ("full", "ctcheck", "plain"))] for c in CFG]), "BBH decryption: as in the original / ciphertext check only / no checks.", ""]
-    for lv in (2, 1):
-        L += [f"## User key retrieval, precomputation level {lv} (incl. deserialisation)", "", md(["(n,k)", "TB-IBE 5a", "TB-IBE 5b", "TB-IBE 5c", "BBH A", "BBH B", "BBH C", "BBH D"], [[f"({n},{k})"] + [us(np.median(tb_user(d, n, k, lv, b))) for b in ("5a", "5b", "5c")] + [us(np.median(bbh_user(d, c, n, k, lv))) for c in CFG] for n, k in NK]), f"E-17: {us(np.median(e17_user(d, False)))} without and {us(np.median(e17_user(d, True)))} with the optional key check.", ""]
-    L += ["5a: the user checks k commitments in every retrieval. 5b: checked once by another party, whose cost is one-off and not in this table. 5c: the user batch-checks all n in every retrieval.", "", "## Set-up, all parties", "", md(["(n,k)", "TB-IBE DKG", "5b, one-off", "BBH dealer C", "BBH dealer D", "BBH+DKG C (our extension)", "BBH+DKG D (our extension)"], [[f"({n},{k})", us(np.median(setup_total(d, "TBIBE", n, k))), us(np.median(d("TBIBE", "binding_5b", "verifier", n=n, k=k))), *[us(np.median(setup_total(d, "BBH", n, k, c))) for c in "CD"], *[us(np.median(setup_total(d, "BBH+DKG", n, k, c))) for c in "CD"]] for n, k in NK])]
+    L += ["## One-party operations", "", md(["scheme", "single KGC (incl. reading and writing messages)", "encrypt", "decrypt"], [["E-17", us(np.median(kgc(d, "E17"))), us(np.median(d("E17", "encrypt", "owner"))), us(np.median(d("E17", "decrypt", "user")))], ["TB-IBE", us(np.median(kgc(d, "TBIBE"))), us(np.median(d("TBIBE", "encrypt", "owner"))), us(np.median(d("TBIBE", "decrypt", "user")))]] + [[f"BBH {c}", us(np.median(kgc(d, "BBH", c))), us(np.median(d("BBH", "encrypt", "owner", c))), " / ".join(us(np.median(d("BBH", "decrypt_" + t, "user", c))) for t in ("full", "ctcheck", "plain"))] for c in CFG]), "Encryption and decryption exclude (de)serialisation of the ciphertext in all schemes. BBH decryption: as in the original / ciphertext check only / no checks.", ""]
+    for lv in (1, 2):
+        L += [f"## User key retrieval, precomputation level {lv} (incl. deserialisation)", "", md(["(n,k)", "TB-IBE 5a", "TB-IBE 5a, batch", "TB-IBE 5b or 5c", "BBH A", "BBH B", "BBH C", "BBH D"], [[f"({n},{k})"] + [us(np.median(tb_user(d, n, k, lv, b))) for b in BIND] + [us(np.median(bbh_user(d, c, n, k, lv))) for c in CFG] for n, k in NK]), f"E-17: {us(np.median(e17_user(d, False)))} without and {us(np.median(e17_user(d, True)))} with the optional key check.", ""]
+    L += ["5a: the user checks k commitments in every retrieval. 5a, batch: the same k commitments in one randomised batch. 5b or 5c: all n checked once, one by one (5b) or in one batch (5c); that one-off cost is not in this table. Level 1 precomputes system constants only, level 2 also the values of every KGC; the cost of level 2 is in the next table, not in this one.", "", "## Cost of the per-KGC precomputation", "", "For all n KGCs, and the number of retrievals after which it pays off. A user who retrieves one key does not recover it unless the number is below 1.", "", md(["scheme", "(n,k)", "precomputation", "cost", "saved per retrieval", "retrievals to recover"], [[f"{x[0]} {x[1]}".replace(" -", ""), f"({x[2]},{x[3]})", x[4], us(x[5]), us(x[6]), f"{x[7]:.1f}" if x[7] else "never"] for x in be]), f"Level 1 on the user side: E-17 {us(np.median(d('E17', 'precompute_level1', 'user')))}, BBH " + ", ".join(f"{c} {us(np.median(d('BBH', 'precompute_level1', 'user', c)))}" for c in CFG) + ", TB-IBE none. Lines and tables of the generators are treated as constants of the library in all schemes.", "", "## Set-up, all parties", "", "Includes reading and writing the messages between the parties, with the subgroup check of every received element. Reading published parameters is not included for any scheme.", "", md(["(n,k)", "TB-IBE DKG", "5b, one-off", "5c, one-off", "BBH dealer C", "BBH dealer D", "BBH+DKG C (our extension)", "BBH+DKG D (our extension)"], [[f"({n},{k})", us(np.median(setup_total(d, "TBIBE", n, k))), us(np.median(d("TBIBE", "binding_5b", "verifier", n=n, k=k))), us(np.median(d("TBIBE", "binding_5c", "verifier", n=n, k=k))), *[us(np.median(setup_total(d, "BBH", n, k, c))) for c in "CD"], *[us(np.median(setup_total(d, "BBH+DKG", n, k, c))) for c in "CD"]] for n, k in NK])]
     g = defaultdict(list)
     for r in rat: g[(r[0], r[1], r[2], r[3])].append(r)
     L += ["## Decision rule", "", f"Ratio = TB-IBE / opponent, 95 % bootstrap interval. Faster: upper bound < {LOW}. Slower: lower bound > {HIGH}. Similar (E-17 only): interval within [{LOW}, {HIGH}]. A general statement needs the same verdict for all eight (n,k).", "", md(["item", "opponent", "level", "ratio range", "verdicts", "same for all"], [[k[0], f"{k[1]} {k[2]}".replace(" -", ""), k[3], f"{min(float(x[6]) for x in v):.3f} to {max(float(x[6]) for x in v):.3f}", ", ".join(f"{sum(x[9] == s for x in v)} {s}" for s in ("faster", "similar", "no conclusion", "slower") if any(x[9] == s for x in v)), "yes" if len({x[9] for x in v}) == 1 else "no"] for k, v in g.items()])]

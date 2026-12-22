@@ -9,7 +9,7 @@ namespace TbibeBench
     {
         public readonly Params pp; public readonly int n, k; public readonly SigKey ica;
         public G2 Y; public G2[] v; public G1[] w; public Fr[] SK; public Fr MSK;       // MSK is kept only for the tests
-        public Lines LY; public Lines[] Lv; public Table1[] Tw;                            // level 1: LY.  level 2: Lv, Tw
+        public Lines LY; public Lines[] Lv; public Table1[] Tw;                            // level 1: LY.  level 2: Lv.  Tw is a separate option
         // scratch, allocated once
         readonly G1[] p1 = new G1[64]; readonly G2[] p2 = new G2[64]; readonly Fr[] e = new Fr[64], d = new Fr[32]; readonly Lines tmp = new();
 
@@ -25,8 +25,9 @@ namespace TbibeBench
             mclBnG2_normalize(ref Y, Y); LY = new Lines(Y);
             Lv = new Lines[n]; Tw = new Table1[n]; for (int i = 0; i < n; i++) { Lv[i] = new Lines(v[i]); Tw[i] = new Table1(w[i]); }
         }
-        /// <summary>Cost of the per-KGC (level 2) precomputation.</summary>
-        public void RebuildLevel2() { for (int i = 0; i < n; i++) { O.P(Lv[i], v[i]); Tw[i].Build(w[i]); } }
+        /// <summary>Per-KGC precomputation. Level 2 is the lines of every v_i; tables of every w_i are measured as a separate option.</summary>
+        public void RebuildLevel2() { for (int i = 0; i < n; i++) O.P(Lv[i], v[i]); }
+        public void RebuildTables() { for (int i = 0; i < n; i++) O.Tab1(Tw[i], w[i]); }
 
         // ---- ICA.Cert: H1 once, then u_i = H(ID) g1^{td_i} and a signature for every target KGC
         public void IcaCert(Cert[] c, int count, byte[] id, Fr[] td)
@@ -84,7 +85,7 @@ namespace TbibeBench
             for (int a = 0; a < I.Length && q < k; a++)
                 if (answered[a] && CheckShare(mu[a], c[a].u, I[a], level)) { T[q] = I[a]; m[q] = mu[a]; td[q++] = c[a].td; }
             if (q < k) return false;
-            G1 y = default; Combine(ref y, m, T); Unblind(ref sk, y, td, T, level == 2); return true;
+            G1 y = default; Combine(ref y, m, T); Unblind(ref sk, y, td, T, false); return true;
         }
 
         // ---- dual commitment e(w_i, g2) = e(g1, v_i)
@@ -96,11 +97,14 @@ namespace TbibeBench
         }
         public bool Binding5a(int[] T, int level) { for (int a = 0; a < k; a++) if (!Binding(T[a], level)) return false; return true; }
         public bool Binding5b() { for (int i = 1; i <= n; i++) if (!Binding(i, 1)) return false; return true; }
-        /// <summary>5c: one random linear combination of all n checks; error probability at most 2^-128.</summary>
-        public bool Binding5c(Fr[] rho)
+        /// <summary>5c: the one-off alternative to 5b, one random linear combination of all n checks; error probability at most 2^-128.</summary>
+        public bool Binding5c(Fr[] rho) { Array.Copy(w, p1, n); Array.Copy(v, p2, n); return BindingBatch(rho, n); }
+        /// <summary>5a in one batch: the k commitments used in this retrieval.</summary>
+        public bool Binding5aBatch(int[] T, Fr[] rho) { for (int a = 0; a < k; a++) { p1[a] = w[T[a] - 1]; p2[a] = v[T[a] - 1]; } return BindingBatch(rho, k); }
+        bool BindingBatch(Fr[] rho, int m)
         {
             G1 W = default; G2 V = default; GT f = default;
-            Array.Copy(w, p1, n); Array.Copy(v, p2, n); O.M1s(ref W, p1, rho, n); O.M2s(ref V, p2, rho, n);
+            O.M1s(ref W, p1, rho, m); O.M2s(ref V, p2, rho, m);
             mclBnG1_neg(ref W, W); O.ML11(ref f, pp.g, V, W, pp.Lgh); O.FE(ref f); return f.IsOne();
         }
         /// <summary>Level 1, share check and 5a together: the lines of v_i are computed once and used twice.</summary>

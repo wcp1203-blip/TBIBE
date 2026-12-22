@@ -49,6 +49,9 @@ namespace TbibeBench
             Fix("E17", '-', "KGC", "issue_verify", () => e17.VerifyCert(eR[qi]), F("Vrfy", 1), pick);
             Fix("E17", '-', "KGC", "issue_exp", () => { e17.IssueExp(ref g, eR[qi].u); return true; }, F("E1", 1), pick);
             Fix("E17", '-', "KGC", "deser_request", () => O.De(ref g, eR[qi].ub), F(), pick);
+            byte[] rs = new byte[48]; G1 rj = default;
+            Fix("E17", '-', "KGC", "ser_response", () => { O.Ser(rs, rj); return true; }, F(), () => { pick(); e17.IssueExp(ref rj, eR[qi].u); });
+            Fix("E17", '-', "user", "precompute_level1", () => { e17.RebuildUserLevel1(); return true; }, F("Tab1", 1), slow: true);
             Fix("E17", '-', "user", "deser_response", () => O.De(ref g, eRespB[qi]), F(), pick);
             Fix("E17", '-', "user", "deser_cert", () => O.De(ref z, f0.R.tdB[0]), F(), pick, inner: 100);
             Fix("E17", '-', "user", "unblind", () => { e17.ObtainKey(ref g, eResp[qi], f0.R.td[0]); return true; }, F("E1f", 1, "A1", 1), pick, inner: 4);
@@ -61,6 +64,7 @@ namespace TbibeBench
             Fix("TBIBE", '-', "KGC", "issue_verify", () => tb0.VerifyCert(f0.R.cert[0]), F("Vrfy", 1));
             Fix("TBIBE", '-', "KGC", "issue_exp", () => { tb0.IssueExp(ref g, f0.R.cert[0].u, 1); return true; }, F("E1", 1));
             Fix("TBIBE", '-', "KGC", "deser_request", () => O.De(ref g, f0.R.cert[0].ub), F());
+            Fix("TBIBE", '-', "KGC", "ser_response", () => { O.Ser(rs, rj); return true; }, F(), () => tb0.IssueExp(ref rj, f0.R.cert[0].u, 1));
             Fix("TBIBE", '-', "owner", "encrypt", () => { tb0.Encrypt(ref h2, ref t, f0.R.id, f0.R.M, f0.R.r); return true; }, F("H1", 1, "E1", 1, "E2f", 1, "ML(0,1)", 1, "FE", 1, "AT", 1));
             Fix("TBIBE", '-', "user", "decrypt", () => { tb0.Decrypt(ref m, f0.R.sk, f0.R.c1, f0.R.c2); return m.Equals(f0.R.M); }, F("ML(1,0)", 1, "FE", 1, "AT", 1));
             // The ciphertext format is (G2, GT) in both schemes; one reader serves both.
@@ -74,24 +78,27 @@ namespace TbibeBench
                 int c = ci; char cf = Fixture.Cfgs[c]; var b = f0.bbh[c]; BbhKey sh = default; BbhCt ct = default;
                 int f1 = cf switch { 'A' => 2, 'B' => 1, 'C' => 0, _ => 3 }, f2 = 3 - f1; bool a1 = b.W0in1; string A = a1 ? "A1" : "A2";
                 Fix("BBH", cf, "KGC", "issue", () => { b.Issue(ref sh, 1, f0.R.id, f0.R.rB[0]); return true; }, F("Zmul", 1, "E1f", f1, "E2f", f2, A, 2));
+                byte[] s0 = new byte[b.W0in1 ? 48 : 96], s1 = new byte[b.W1in1 ? 48 : 96]; BbhKey raw = default;
+                Fix("BBH", cf, "KGC", "ser_response", () => { if (b.W0in1) O.Ser(s0, raw.w0_1); else O.Ser(s0, raw.w0_2); if (b.W1in1) O.Ser(s1, raw.w1_1); else O.Ser(s1, raw.w1_2); return true; }, F(), () => b.Issue(ref raw, 1, f0.R.id, f0.R.rB[0]));
+                Fix("BBH", cf, "user", "precompute_level1", () => { b.RebuildUserLevel1(); return true; }, F(b.W1in1 ? "Tab2" : "Tab1", 1, "P", b.W0in1 ? 0 : 1), slow: true);
                 bool fIn1 = !b.W1in1;
-                Fix("BBH", cf, "user", "prepare_F", () => { b.PrepareF(f0.R.id); return true; }, fIn1 ? F("E1f", 1, "A1", 1) : F("E2f", 1, "A2", 1, "P", 1), inner: 4);
-                Fix("BBH", cf, "user", "prepare_F_point", () => { b.PrepareF(f0.R.id, false); return true; }, fIn1 ? F("E1f", 1, "A1", 1) : F("E2f", 1, "A2", 1), inner: 4);
+                Fix("BBH", cf, "user", "prepare_F", () => { b.PrepareF(f0.R.id); return true; }, fIn1 ? F("E1f", 1, "A1", 1, "Norm1", 1) : F("E2f", 1, "A2", 1, "Norm2", 1, "P", 1), inner: 4);
+                Fix("BBH", cf, "user", "prepare_F_point", () => { b.PrepareF(f0.R.id, false); return true; }, fIn1 ? F("E1f", 1, "A1", 1, "Norm1", 1) : F("E2f", 1, "A2", 1, "Norm2", 1), inner: 4);
                 Fix("BBH", cf, "user", "final_check", () => b.FinalCheck(f0.R.key[c]), F(cf is 'A' or 'D' ? "ML(1,1)" : "ML(2,0)", 1, "FE", 1), () => b.PrepareF(f0.R.id));
                 int e1 = cf switch { 'A' => 2, 'B' => 1, 'C' => 3, _ => 0 };
                 Fix("BBH", cf, "owner", "encrypt", () => { b.Encrypt(ref ct, f0.R.id, f0.R.M, f0.R.r); return true; }, F("Zmul", 1, "ETf", 1, "AT", 1, "E1f", e1, "E2f", 3 - e1, b.Cin1 ? "A1" : "A2", 1));
                 var full = cf switch
                 {
-                    'A' => F("E1f", 1, "A1", 1, "P", 2, "ML(0,2)", 3, "FE", 3, "AT", 1),
-                    'B' => F("E2f", 1, "A2", 1, "P", 3, "ML(0,2)", 3, "FE", 3, "AT", 1),
-                    _ => F("E1f", 1, "A1", 1, "E2f", 1, "A2", 1, "P", 2, "ML(1,1)", 1, "ML(0,2)", 2, "FE", 3, "AT", 1)
+                    'A' => F("E1f", 1, "A1", 1, "Norm1", 1, "P", 2, "ML(0,2)", 3, "FE", 3, "AT", 1),
+                    'B' => F("E2f", 1, "A2", 1, "Norm2", 1, "P", 3, "ML(0,2)", 3, "FE", 3, "AT", 1),
+                    _ => F("E1f", 1, "A1", 1, "Norm1", 1, "E2f", 1, "A2", 1, "Norm2", 1, "P", 2, "ML(1,1)", 1, "ML(0,2)", 2, "FE", 3, "AT", 1)
                 };
                 var cto = cf switch
                 {
-                    'A' => F("E1f", 1, "A1", 1, "P", 1, "ML(0,2)", 1, "ML(1,1)", 1, "FE", 2, "AT", 1),
-                    'B' => F("E2f", 1, "A2", 1, "P", 1, "ML(1,1)", 2, "FE", 2, "AT", 1),
-                    'C' => F("E2f", 1, "A2", 1, "ML(1,1)", 1, "ML(2,0)", 1, "FE", 2, "AT", 1),
-                    _ => F("E1f", 1, "A1", 1, "P", 2, "ML(0,2)", 2, "FE", 2, "AT", 1)
+                    'A' => F("E1f", 1, "A1", 1, "Norm1", 1, "P", 1, "ML(0,2)", 1, "ML(1,1)", 1, "FE", 2, "AT", 1),
+                    'B' => F("E2f", 1, "A2", 1, "Norm2", 1, "P", 1, "ML(1,1)", 2, "FE", 2, "AT", 1),
+                    'C' => F("E2f", 1, "A2", 1, "Norm2", 1, "ML(1,1)", 1, "ML(2,0)", 1, "FE", 2, "AT", 1),
+                    _ => F("E1f", 1, "A1", 1, "Norm1", 1, "P", 2, "ML(0,2)", 2, "FE", 2, "AT", 1)
                 };
                 Fix("BBH", cf, "user", "decrypt_full", () => b.DecryptFull(ref m, f0.R.key[c], f0.R.id, f0.R.ct[c]) && m.Equals(f0.R.M), full);
                 Fix("BBH", cf, "user", "decrypt_ctcheck", () => b.DecryptCtCheck(ref m, f0.R.key[c], f0.R.id, f0.R.ct[c]) && m.Equals(f0.R.M), cto);
@@ -126,12 +133,14 @@ namespace TbibeBench
                 Add("TBIBE", '-', 0, "user", "combine", () => { tb.Combine(ref o, f.mu, f.T); return true; }, F("Zmul", LagMul(k), "Zinv", k, $"M1({k})", 1));
                 Add("both", '-', 0, "user", "lagrange", () => { Shamir.Lagrange(dl, f.T, k); return true; }, F("Zmul", LagMul(k), "Zinv", k), inner: 50);
                 Action refresh = () => tb.Combine(ref o, f.mu, f.T);
-                Add("TBIBE", '-', 1, "user", "unblind", () => { tb.Unblind(ref o, f.y, f.td, f.T, false); return true; }, F("Zmul", k, $"M1({k})", 1, "A1", 1), refresh);
-                Add("TBIBE", '-', 2, "user", "unblind", () => { tb.Unblind(ref o, f.y, f.td, f.T, true); return true; }, F("Zmul", k, "E1f", k, "A1", k), refresh);
+                Add("TBIBE", '-', 0, "user", "unblind", () => { tb.Unblind(ref o, f.y, f.td, f.T, false); return true; }, F("Zmul", k, $"M1({k})", 1, "A1", 1), refresh);
+                Add("TBIBE", '-', 0, "user", "unblind_tables", () => { tb.Unblind(ref o, f.y, f.td, f.T, true); return true; }, F("Zmul", k, "E1f", k, "A1", k), refresh);
                 Add("TBIBE", '-', 0, "user", "combine_unblind_merged", () => { tb.CombineUnblind(ref o, f.mu, f.td, f.T); return true; }, F("Zmul", LagMul(k) + k, "Zinv", k, $"M1({2 * k})", 1));
                 Add("TBIBE", '-', 0, "verifier", "binding_5b", () => tb.Binding5b(), F("ML(1,1)", n, "FE", n));
                 Add("TBIBE", '-', 0, "verifier", "binding_5c", () => tb.Binding5c(f.rhoN), F($"M1s({n})", 1, $"M2s({n})", 1, "ML(1,1)", 1, "FE", 1));
+                Add("TBIBE", '-', 0, "user", "binding_5a_batch", () => tb.Binding5aBatch(f.T, f.rhoK), F($"M1s({k})", 1, $"M2s({k})", 1, "ML(1,1)", 1, "FE", 1));
                 Add("TBIBE", '-', 2, "anyone", "precompute", () => { tb.RebuildLevel2(); return true; }, F("P", n), slow: true);
+                Add("TBIBE", '-', 0, "anyone", "precompute_tables", () => { tb.RebuildTables(); return true; }, F("Tab1", n), slow: true);
 
                 for (int ci = 0; ci < 4; ci++)
                 {
@@ -153,6 +162,7 @@ namespace TbibeBench
                     var su = new Bbh(pp, cf, n, k); var r = new Rng($"dealer/{cf}/{n}/{k}"); var a0 = new Fr[k]; Fr be = r.Zp(), ga = r.Zp(); for (int l = 0; l < k; l++) a0[l] = r.Zp();
                     (int e1f, int e2f, int e1, int e2) = cf switch { 'A' => (3, n + 1, n, 0), 'B' => (n + 1, 3, 0, n), 'C' => (n + 2, 3, 0, n), _ => (3, n + 2, n, 0) };
                     Add("BBH", cf, 0, "dealer", "setup", () => { su.Setup(a0, be, ga); return true; }, F("E1f", e1f, "E2f", e2f, "E1", e1, "E2", e2, "Zmul", n * (k - 1), "ML(1,0)", 1, "FE", 1), slow: true);
+                    Add("BBH", cf, 0, "dealer", "key_delivery", () => b.DeliverKeys(), F(), slow: true);
                     Add("BBH", cf, 2, "anyone", "precompute", () => { b.RebuildLevel2(); return true; }, F(b.Uin1 ? "ML(0,1)" : "ML(1,0)", n, "FE", n), slow: true);
                 }
             }
@@ -165,16 +175,18 @@ namespace TbibeBench
             int n = s.Length, k = s[0].k;
             return new (string, Action<int>, SortedDictionary<string, int>)[] {
                 ("dkg_commit", i => s[i].Commit(pp), F("E2f", k)), ("dkg_shares", i => s[i].Shares(), F("Zmul", n * (k - 1))),
-                ("dkg_verify", i => { if (!s[i].VerifyShares(pp, s)) throw new Exception("share"); }, F("E2f", n - 1, "e2", (n - 1) * (k - 1), "A2", (n - 1) * (k - 1))),
-                ("dkg_publish", i => s[i].Publish(pp, s), F("E2f", 1, "E1f", 1, "A2", n - 1)) };
+                ("dkg_serialize", i => s[i].Serialize(), F()), ("dkg_receive", i => { if (!s[i].Receive(s)) throw new Exception("message"); }, F()),
+                ("dkg_verify", i => { if (!s[i].VerifyShares(pp)) throw new Exception("share"); }, F("E2f", n - 1, "e2", (n - 1) * (k - 1), "A2", (n - 1) * (k - 1))),
+                ("dkg_publish", i => s[i].Publish(pp), F("E2f", 1, "E1f", 1, "A2", n - 1)) };
         }
         public static (string, Action<int>, SortedDictionary<string, int>)[] BbhDkg(Params pp, BbhDkgKgc[] s, int k)
         {
             int n = s.Length; bool C = s[0].cfg == 'C'; string f = C ? "E1f" : "E2f", o = C ? "E2f" : "E1f", a = C ? "A1" : "A2", e = C ? "e1" : "e2";
             return new (string, Action<int>, SortedDictionary<string, int>)[] {
                 ("dkg_commit", i => s[i].Commit(pp), F(f, k, o, 1, "E1f", 1, "E2f", 1)), ("dkg_shares", i => s[i].Shares(), F("Zmul", n * (k - 1))),
-                ("dkg_verify", i => { if (!s[i].VerifyShares(pp, s)) throw new Exception("share"); }, F(f, n - 1, e, (n - 1) * (k - 1), a, (n - 1) * (k - 1))),
-                ("dkg_publish", i => s[i].Publish(pp, s), F(f, 1, C ? "H2" : "H1", 1, C ? "E2" : "E1", 1, "A1", 2 * (n - 1), "A2", 2 * (n - 1))) };
+                ("dkg_serialize", i => s[i].Serialize(), F()), ("dkg_receive", i => { if (!s[i].Receive(s)) throw new Exception("message"); }, F()),
+                ("dkg_verify", i => { if (!s[i].VerifyShares(pp)) throw new Exception("share"); }, F(f, n - 1, e, (n - 1) * (k - 1), a, (n - 1) * (k - 1))),
+                ("dkg_publish", i => s[i].Publish(pp), F(f, 1, C ? "H2" : "H1", 1, C ? "E2" : "E1", 1, "A1", 2 * (n - 1), "A2", 2 * (n - 1))) };
         }
     }
 }

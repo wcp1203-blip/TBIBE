@@ -76,13 +76,13 @@ namespace TbibeBench
                 new("Zmul", 1000, () => O.ZMul(ref z, a, b)), new("Zinv", 100, () => O.ZInv(ref z, a)),
                 new("A1", 200, () => O.A1(ref g, jac1, q)), new("A2", 100, () => O.A2(ref h, jac2, v)), new("AT", 100, () => O.TMul(ref f2, t, gt2)), new("e1", 50, () => O.Small1(ref g, jac1, 7)), new("e2", 30, () => O.Small2(ref h, jac2, 7)),
                 new("E1", 2, () => O.E1(ref g, p, a)), new("E2", 1, () => O.E2(ref h, u, a)), new("E1f", 5, () => O.E1f(ref g, pp.Tg, a)), new("E2f", 3, () => O.E2f(ref h, pp.Tgh, a)), new("ET_general", 1, () => mclBnGT_pow(ref f2, t, a)), new("ETf", 1, () => O.ETf(ref f2, tk, a)),
-                new("H1", 2, () => O.H1(ref g, id)), new("H2", 1, () => O.H2(ref h, id)), new("P", 2, () => O.P(tmp, u)), new("FE", 1, () => { f2 = f; O.FE(ref f2); }),
+                new("Norm1", 20, () => { g = jac1; O.Norm1(ref g); }), new("Norm2", 20, () => { h = jac2; O.Norm2(ref h); }), new("H1", 2, () => O.H1(ref g, id)), new("H2", 1, () => O.H2(ref h, id)), new("P", 2, () => O.P(tmp, u)), new("FE", 1, () => { f2 = f; O.FE(ref f2); }),
                 new("ML(1,0)", 1, () => O.ML10(ref f2, p, u)), new("ML(0,1)", 1, () => O.ML01(ref f2, p, lu)), new("ML(0,2)", 1, () => O.ML02(ref f2, p, lu, q, lv)), new("ML(1,1)", 1, () => O.ML11(ref f2, p, u, q, lv)), new("ML(2,0)", 1, () => O.ML20(ref f2, p, u, q, v)),
                 new("Sign", 2, () => O.Sign(sig, b48, 48, ka.sk)), new("Vrfy", 1, () => O.Verify(sig, b48, 48, ka.pk)), new("SKG", 2, () => Native.crypto_sign_seed_keypair(sk0.pk, sk0.sk, seedB)), new("hash_id_to_Zp", 50, () => Bbh.HashId(ref hz, id)),
                 new("ser_G1", 20, () => O.Ser(o48, jac1)), new("ser_G2", 20, () => O.Ser(o96, jac2)), new("ser_GT", 20, () => O.Ser(oT, t)), new("deser_Zp", 100, () => O.De(ref z, b32)), new("deser_G1", 1, () => O.De(ref g, b48)), new("deser_G2", 1, () => O.De(ref h, b96)), new("deser_GT", 1, () => O.De(ref f2, bT)) };
             foreach (Split how in Enum.GetValues<Split>()) { L.Add(new($"ML(1,2)/{how}", 1, () => O.Raw12(how, ref f2, p, u, q, v, lv, s, w, lw))); L.Add(new($"ML(2,1)/{how}", 1, () => O.Raw21(how, ref f2, p, u, q, v, s, w, lw))); }
             foreach (int k in new[] { 2, 3, 4, 5, 6, 7, 8, 10, 14, 20 }) { int m = k; L.Add(new($"M1({m})", 1, () => O.M1(ref g, xs, es, m))); L.Add(new($"M1s({m})", 1, () => O.M1(ref g, xs, sh, m))); if (m <= 10) { L.Add(new($"M2({m})", 1, () => O.M2(ref h, ys, es, m))); L.Add(new($"M2s({m})", 1, () => O.M2(ref h, ys, sh, m))); } if (m >= 3 && m != 14 && m != 20) L.Add(new($"ML({m},0)", 1, () => O.MLVec(ref f2, xs, ys, m))); }
-            L.Add(new("ML(11,0)", 1, () => O.MLVec(ref f2, xs, ys, 11))); L.Add(new("E1s", 2, () => O.E1(ref g, p, sh[0]))); return L;
+            var t1 = new Table1(); var t2 = new Table2(); L.Add(new("Tab1", 1, () => O.Tab1(t1, p))); L.Add(new("Tab2", 1, () => O.Tab2(t2, u))); L.Add(new("ML(11,0)", 1, () => O.MLVec(ref f2, xs, ys, 11))); L.Add(new("E1s", 2, () => O.E1(ref g, p, sh[0]))); return L;
         }
         static void Sample(Mb m, int i, bool keep) { long s = Stopwatch.GetTimestamp(); for (int j = 0; j < m.Inner; j++) m.Run(); long e = Stopwatch.GetTimestamp(); if (keep) m.V[i] = (e - s) * Ns / m.Inner; }
         List<Mb> micro; int mbCount;
@@ -162,12 +162,12 @@ namespace TbibeBench
         /// <summary>One complete DKG. which: 0 TB-IBE, 1 BBH placement C, 2 BBH placement D. Rows: sum over all KGCs, and one KGC.</summary>
         void DkgRound(int round, Fixture f, int which)
         {
-            int n = f.n, k = f.k; var rng = new Rng($"{seed}/dkg/{round}/{n}/{k}/{which}"); (string, Action<int>, SortedDictionary<string, int>)[] ph; Action deliver;
-            if (which == 0) { var s = DkgKgc.Create(n, k, rng); ph = Items.TbDkg(pp, s); deliver = () => DkgKgc.Deliver(s); } else { var s = BbhDkgKgc.Create(which == 1 ? 'C' : 'D', n, k, rng); ph = Items.BbhDkg(pp, s, k); deliver = () => BbhDkgKgc.Deliver(s); }
+            int n = f.n, k = f.k; var rng = new Rng($"{seed}/dkg/{round}/{n}/{k}/{which}"); (string, Action<int>, SortedDictionary<string, int>)[] ph;
+            if (which == 0) { var s = DkgKgc.Create(n, k, rng); ph = Items.TbDkg(pp, s); } else { var s = BbhDkgKgc.Create(which == 1 ? 'C' : 'D', n, k, rng); ph = Items.BbhDkg(pp, s, k); }
             int one = (Math.Max(round, 0) + n - 1) % n; string sc = which == 0 ? "TBIBE,-" : which == 1 ? "BBH+DKG,C" : "BBH+DKG,D";
             for (int q = 0; q < ph.Length; q++)
             {
-                if (q == 2) deliver(); double sum = 0, single = 0; int g = GC.CollectionCount(0);
+                double sum = 0, single = 0; int g = GC.CollectionCount(0);
                 int inner = q == 1 ? 50 : 1;      // evaluating the polynomial takes only about a microsecond
                 for (int i = 0; i < n; i++) { long s = Stopwatch.GetTimestamp(); for (int j = 0; j < inner; j++) ph[q].Item2(i); double d = (Stopwatch.GetTimestamp() - s) * Ns / inner; sum += d; if (i == one) single = d; }
                 if (round < 0) continue; int gc = GC.CollectionCount(0) != g ? 1 : 0;
@@ -190,9 +190,9 @@ namespace TbibeBench
             foreach (var it in items) { it.Prep?.Invoke(); O.Reset(); if (!it.Run()) throw new Exception("wrong result: " + it.Key); Compare($"{it.Scheme},{it.Cfg},{it.Level},{it.N},{it.K},{it.Role},{it.Phase}", it.Expect); }
             foreach (var f in fx) for (int q = 0; q < 3; q++)
             {
-                var rng = new Rng($"count/{f.n}/{f.k}/{q}"); (string, Action<int>, SortedDictionary<string, int>)[] ph; Action deliver;
-                if (q == 0) { var s = DkgKgc.Create(f.n, f.k, rng); ph = Items.TbDkg(pp, s); deliver = () => DkgKgc.Deliver(s); } else { var s = BbhDkgKgc.Create(q == 1 ? 'C' : 'D', f.n, f.k, rng); ph = Items.BbhDkg(pp, s, f.k); deliver = () => BbhDkgKgc.Deliver(s); }
-                for (int x = 0; x < ph.Length; x++) { if (x == 2) deliver(); for (int i = 0; i < f.n; i++) { O.Reset(); ph[x].Item2(i); if (i == 0) Compare($"{(q == 0 ? "TBIBE,-" : q == 1 ? "BBH+DKG,C" : "BBH+DKG,D")},0,{f.n},{f.k},one_kgc,{ph[x].Item1}", ph[x].Item3); } }
+                var rng = new Rng($"count/{f.n}/{f.k}/{q}"); (string, Action<int>, SortedDictionary<string, int>)[] ph;
+                if (q == 0) { var s = DkgKgc.Create(f.n, f.k, rng); ph = Items.TbDkg(pp, s); } else { var s = BbhDkgKgc.Create(q == 1 ? 'C' : 'D', f.n, f.k, rng); ph = Items.BbhDkg(pp, s, f.k); }
+                for (int x = 0; x < ph.Length; x++) { for (int i = 0; i < f.n; i++) { O.Reset(); ph[x].Item2(i); if (i == 0) Compare($"{(q == 0 ? "TBIBE,-" : q == 1 ? "BBH+DKG,C" : "BBH+DKG,D")},0,{f.n},{f.k},one_kgc,{ph[x].Item1}", ph[x].Item3); } }
             }
             Console.WriteLine($"operation counts: {total - bad} of {total} items equal the formula"); return bad;
         }

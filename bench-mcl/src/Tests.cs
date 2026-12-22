@@ -132,7 +132,8 @@ namespace TbibeBench
             // certificates
             { var c = f.pool[2].cert[0]; G1 o = default; c.sig[3] ^= 4; Ok(!tb.IssueKey(ref o, c, 1), "TB forged signature refused" + at); c.sig[3] ^= 4; c.ub[20] ^= 1; Ok(!tb.IssueKey(ref o, c, 1), "TB altered certificate refused" + at); c.ub[20] ^= 1; Ok(tb.IssueKey(ref o, c, 1), "TB restored certificate accepted" + at); }
             // dual commitment
-            Ok(tb.Binding5b() && tb.Binding5c(f.rhoN), "TB 5b and 5c accept" + at);
+            Ok(tb.Binding5b() && tb.Binding5c(f.rhoN), "TB 5b and 5c accept" + at); Ok(tb.Binding5aBatch(f.T, f.rhoK), "TB 5a in one batch accepts" + at);
+            foreach (int bad in f.T) { var w0 = tb.w[bad - 1]; tb.w[bad - 1] = Plus(w0, pp.g); mclBnG1_normalize(ref tb.w[bad - 1], tb.w[bad - 1]); Ok(!tb.Binding5aBatch(f.T, f.rhoK), "TB altered w_i refused by 5a in one batch" + at); tb.w[bad - 1] = w0; }
             { int i = r.Int(n); var w0 = tb.w[i]; tb.w[i] = Plus(w0, pp.g); mclBnG1_normalize(ref tb.w[i], tb.w[i]); Ok(!tb.Binding(i + 1, 1) && !tb.Binding(i + 1, 2) && !tb.Binding5b() && !tb.Binding5c(f.rhoN), "TB altered w_i refused by 5a, 5b, 5c" + at); tb.w[i] = w0; }
             { int i = r.Int(n); var v0 = tb.v[i]; tb.v[i] = Plus(v0, pp.gh); mclBnG2_normalize(ref tb.v[i], tb.v[i]); Ok(!tb.Binding(i + 1, 1) && !tb.Binding5b() && !tb.Binding5c(f.rhoN), "TB altered v_i refused" + at); tb.v[i] = v0; }
             {   // two errors that cancel in the plain product
@@ -146,8 +147,8 @@ namespace TbibeBench
         {
             string at = $" ({f.n},{f.k})"; var s = DkgKgc.Create(f.n, f.k, r); Fixture.RunDkg(pp, s); Fr sum = default; foreach (var x in s) mclBnFr_add(ref sum, sum, x.a[0]);
             bool same = true; foreach (var x in s) same &= x.Y.Equals(Mul(pp.gh, sum)); Ok(same, "DKG: all KGCs derive the same Y" + at);
-            int j = 1 % f.n; Fr keep = s[0].inShare[j]; mclBnFr_add(ref s[0].inShare[j], keep, Shamir.Int(1)); Ok(!s[0].VerifyShares(pp, s), "DKG altered share refused" + at); s[0].inShare[j] = keep;
-            var A = s[j].A[f.k - 1]; s[j].A[f.k - 1] = Plus(A, pp.gh); Ok(!s[0].VerifyShares(pp, s), "DKG altered commitment refused" + at); s[j].A[f.k - 1] = A; Ok(s[0].VerifyShares(pp, s), "DKG restored" + at);
+            int j = 1 % f.n; Fr keep = s[0].inShare[j]; mclBnFr_add(ref s[0].inShare[j], keep, Shamir.Int(1)); Ok(!s[0].VerifyShares(pp), "DKG altered share refused" + at); s[0].inShare[j] = keep;
+            var A = s[0].R[j][f.k - 1]; s[0].R[j][f.k - 1] = Plus(A, pp.gh); Ok(!s[0].VerifyShares(pp), "DKG altered commitment refused" + at); s[0].R[j][f.k - 1] = A; Ok(s[0].VerifyShares(pp), "DKG restored" + at);
         }
 
         static BbhKey Bump(Params pp, Bbh b, BbhKey s, int part)
@@ -200,10 +201,10 @@ namespace TbibeBench
         {
             foreach (char cf in "CD")
             {
-                string at = $" {cf} ({f.n},{f.k})"; var s = BbhDkgKgc.Create(cf, f.n, f.k, r); foreach (var x in s) { x.Commit(pp); x.Shares(); } BbhDkgKgc.Deliver(s); bool ok = true; foreach (var x in s) { ok &= x.VerifyShares(pp, s); x.Publish(pp, s); } Ok(ok, "BBH+DKG shares accepted" + at);
+                string at = $" {cf} ({f.n},{f.k})"; var s = BbhDkgKgc.Create(cf, f.n, f.k, r); foreach (var x in s) { x.Commit(pp); x.Shares(); } BbhDkgKgc.Deliver(s); bool ok = true; foreach (var x in s) { ok &= x.VerifyShares(pp); x.Publish(pp); } Ok(ok, "BBH+DKG shares accepted" + at);
                 var b = BbhDkgKgc.Adopt(pp, s); Ok(b.CopiesConsistent(), "BBH+DKG copies consistent" + at); var id = r.Bytes(32); var T = r.Subset(f.n, f.k); var sh = new BbhKey[f.k]; for (int a = 0; a < f.k; a++) b.Issue(ref sh[a], T[a], id, r.Zp());
                 b.PrepareF(id); BbhKey key = default; BbhCt ct = default; GT m = default, M = E(pp.g, pp.gh); Ok(b.CheckShares(sh, T, 1) && b.CheckShares(sh, T, 2), "BBH+DKG key shares accepted" + at); b.Combine(ref key, sh, T); b.Encrypt(ref ct, id, M, r.Zp()); Ok(b.DecryptFull(ref m, key, id, ct) && m.Equals(M), "BBH+DKG decrypts" + at);
-                mclBnFr_add(ref s[0].inShare[1], s[0].inShare[1], Shamir.Int(1)); Ok(!s[0].VerifyShares(pp, s), "BBH+DKG altered share refused" + at);
+                mclBnFr_add(ref s[0].inShare[1], s[0].inShare[1], Shamir.Int(1)); Ok(!s[0].VerifyShares(pp), "BBH+DKG altered share refused" + at);
             }
         }
     }

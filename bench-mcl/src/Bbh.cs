@@ -75,6 +75,13 @@ namespace TbibeBench
         public void RebuildLevel2()
         { for (int i = 0; i < n; i++) { if (Uin1) O.ML01(ref Eu[i], u1[i], Lq); else O.ML10(ref Eu[i], q1, u2[i]); O.FE(ref Eu[i]); } }
 
+        /// <summary>What the user side needs at level 1 beyond the lines of the generator: the table for F and, in B and C, the lines of g2.</summary>
+        public void RebuildUserLevel1() { if (W1in1) O.Tab2(Tg1h, g1h); else O.Tab1(Tg1, g1); if (!W0in1) O.P(Lq, q2); }
+        /// <summary>The dealer sends SK_i to every server, which reads it with the subgroup check.</summary>
+        public bool DeliverKeys()
+        { bool ok = true; for (int i = 0; i < n; i++) if (W0in1) { O.Ser(kb1, S1[i]); ok &= O.De(ref r1, kb1); } else { O.Ser(kb2, S2[i]); ok &= O.De(ref r2, kb2); } return ok; }
+        readonly byte[] kb1 = new byte[48], kb2 = new byte[96]; G1 r1; G2 r2;
+
         /// <summary>Arbitrary identity string to Zp with SHA-256 (as in Section 5 of the original).</summary>
         public static unsafe void HashId(ref Fr x, byte[] id)
         { byte* h = stackalloc byte[32]; SHA256.HashData(id, new Span<byte>(h, 32)); Native.mclBnFr_setBigEndianMod(ref x, h, 32); }
@@ -91,9 +98,9 @@ namespace TbibeBench
             if (W1in1) O.E1f(ref s.w1_1, pp.Tg, r); else O.E2f(ref s.w1_2, pp.Tgh, r);
         }
 
-        // ---- user: F, once per identity (configurations B and D also need its lines)
-        void MakeF1(in Fr h) { O.E1f(ref F1, Tg1, h); O.A1(ref F1, F1, h1); }
-        void MakeF2(in Fr h, bool lines) { O.E2f(ref F2, Tg1h, h); O.A2(ref F2, F2, h1h); if (lines) O.P(lF, F2); }
+        // ---- user: F in affine form, once per identity (configurations B and D also need its lines)
+        void MakeF1(in Fr h) { O.E1f(ref F1, Tg1, h); O.A1(ref F1, F1, h1); O.Norm1(ref F1); }
+        void MakeF2(in Fr h, bool lines) { O.E2f(ref F2, Tg1h, h); O.A2(ref F2, F2, h1h); O.Norm2(ref F2); if (lines) O.P(lF, F2); }
         public void PrepareF(byte[] id, bool lines = true)
         { Fr h = default; HashId(ref h, id); if (!W1in1) MakeF1(h); else MakeF2(h, lines); }
 
@@ -263,8 +270,12 @@ namespace TbibeBench
         public readonly char cfg; readonly int n, k, id; public readonly Fr[] a, outShare, inShare; public Fr gamma, SKexp;
         public readonly G1[] A1; public readonly G2[] A2; public G1 copy1, h1, g1sum, h1sum, S1, q1, u1; public G2 copy2, h2, g2sum, h2sum, S2, q2, u2;
         bool C => cfg == 'C';
+        /// <summary>Per sender, beside the commitments: the copy of g1^{a_0} in the other group and (g1^gamma, g2^gamma).</summary>
+        struct Common { public G1 copy1, h1; public G2 copy2, h2; }
+        public readonly G1[][] R1; public readonly G2[][] R2; readonly Common[] X; readonly byte[][] Ab, sb; readonly byte[] cb, h1b = new byte[48], h2b = new byte[96];
         static readonly byte[] G2Label = System.Text.Encoding.ASCII.GetBytes("BBH g2");
-        public BbhDkgKgc(char cfg, int n, int k, int id) { this.cfg = cfg; this.n = n; this.k = k; this.id = id; a = new Fr[k]; outShare = new Fr[n]; inShare = new Fr[n]; A1 = new G1[k]; A2 = new G2[k]; }
+        public BbhDkgKgc(char cfg, int n, int k, int id) { this.cfg = cfg; this.n = n; this.k = k; this.id = id; a = new Fr[k]; outShare = new Fr[n]; inShare = new Fr[n]; A1 = new G1[k]; A2 = new G2[k];
+            R1 = new G1[n][]; R2 = new G2[n][]; X = new Common[n]; for (int j = 0; j < n; j++) { R1[j] = new G1[k]; R2[j] = new G2[k]; } Ab = Wire.Buf(k, C ? 48 : 96); cb = new byte[C ? 96 : 48]; sb = Wire.Buf(n, 32); }
         public void Commit(Params pp)
         {
             for (int l = 0; l < k; l++) if (C) O.E1f(ref A1[l], pp.Tg, a[l]); else O.E2f(ref A2[l], pp.Tgh, a[l]);
@@ -272,7 +283,23 @@ namespace TbibeBench
             O.E1f(ref h1, pp.Tg, gamma); O.E2f(ref h2, pp.Tgh, gamma);
         }
         public void Shares() { for (int i = 1; i <= n; i++) Shamir.Eval(ref outShare[i - 1], a, k, i); }
-        public bool VerifyShares(Params pp, BbhDkgKgc[] all)
+        public void Serialize()
+        {
+            for (int l = 0; l < k; l++) if (C) O.Ser(Ab[l], A1[l]); else O.Ser(Ab[l], A2[l]);
+            if (C) O.Ser(cb, copy2); else O.Ser(cb, copy1); O.Ser(h1b, h1); O.Ser(h2b, h2); for (int i = 0; i < n; i++) if (i != id - 1) O.Ser(sb[i], outShare[i]);
+        }
+        public bool Receive(BbhDkgKgc[] all)
+        {
+            bool ok = true;
+            for (int j = 0; j < n; j++)
+            {
+                if (j == id - 1) { Array.Copy(A1, R1[j], k); Array.Copy(A2, R2[j], k); X[j] = new Common { copy1 = copy1, copy2 = copy2, h1 = h1, h2 = h2 }; inShare[j] = outShare[j]; continue; }
+                var o = all[j]; for (int l = 0; l < k; l++) ok &= C ? O.De(ref R1[j][l], o.Ab[l]) : O.De(ref R2[j][l], o.Ab[l]);
+                ok &= C ? O.De(ref X[j].copy2, o.cb) : O.De(ref X[j].copy1, o.cb); ok &= O.De(ref X[j].h1, o.h1b) & O.De(ref X[j].h2, o.h2b) & O.De(ref inShare[j], o.sb[id - 1]);
+            }
+            return ok;
+        }
+        public bool VerifyShares(Params pp)
         {
             G1 l1 = default, r1 = default; G2 l2 = default, r2 = default;
             for (int j = 0; j < n; j++)
@@ -280,27 +307,27 @@ namespace TbibeBench
                 if (j == id - 1) continue;
                 if (C)
                 {
-                    O.E1f(ref l1, pp.Tg, inShare[j]); r1 = all[j].A1[k - 1];
-                    for (int q = k - 2; q >= 0; q--) { O.Small1(ref r1, r1, id); O.A1(ref r1, r1, all[j].A1[q]); }
+                    O.E1f(ref l1, pp.Tg, inShare[j]); r1 = R1[j][k - 1];
+                    for (int q = k - 2; q >= 0; q--) { O.Small1(ref r1, r1, id); O.A1(ref r1, r1, R1[j][q]); }
                     if (mclBnG1_isEqual(l1, r1) != 1) return false;
                 }
                 else
                 {
-                    O.E2f(ref l2, pp.Tgh, inShare[j]); r2 = all[j].A2[k - 1];
-                    for (int q = k - 2; q >= 0; q--) { O.Small2(ref r2, r2, id); O.A2(ref r2, r2, all[j].A2[q]); }
+                    O.E2f(ref l2, pp.Tgh, inShare[j]); r2 = R2[j][k - 1];
+                    for (int q = k - 2; q >= 0; q--) { O.Small2(ref r2, r2, id); O.A2(ref r2, r2, R2[j][q]); }
                     if (mclBnG2_isEqual(l2, r2) != 1) return false;
                 }
             }
             return true;
         }
-        public void Publish(Params pp, BbhDkgKgc[] all)
+        public void Publish(Params pp)
         {
-            SKexp = inShare[0]; g1sum = C ? all[0].A1[0] : all[0].copy1; g2sum = C ? all[0].copy2 : all[0].A2[0]; h1sum = all[0].h1; h2sum = all[0].h2;
+            SKexp = inShare[0]; g1sum = C ? R1[0][0] : X[0].copy1; g2sum = C ? X[0].copy2 : R2[0][0]; h1sum = X[0].h1; h2sum = X[0].h2;
             for (int j = 1; j < n; j++)
             {
                 mclBnFr_add(ref SKexp, SKexp, inShare[j]);
-                O.A1(ref g1sum, g1sum, C ? all[j].A1[0] : all[j].copy1); O.A2(ref g2sum, g2sum, C ? all[j].copy2 : all[j].A2[0]);
-                O.A1(ref h1sum, h1sum, all[j].h1); O.A2(ref h2sum, h2sum, all[j].h2);
+                O.A1(ref g1sum, g1sum, C ? R1[j][0] : X[j].copy1); O.A2(ref g2sum, g2sum, C ? X[j].copy2 : R2[j][0]);
+                O.A1(ref h1sum, h1sum, X[j].h1); O.A2(ref h2sum, h2sum, X[j].h2);
             }
             if (C) { O.E1f(ref u1, pp.Tg, SKexp); O.H2(ref q2, G2Label); O.E2(ref S2, q2, SKexp); }
             else { O.E2f(ref u2, pp.Tgh, SKexp); O.H1(ref q1, G2Label); O.E1(ref S1, q1, SKexp); }
@@ -308,7 +335,7 @@ namespace TbibeBench
         public static BbhDkgKgc[] Create(char cfg, int n, int k, Rng r)
         { var s = new BbhDkgKgc[n]; for (int i = 0; i < n; i++) s[i] = new BbhDkgKgc(cfg, n, k, i + 1); Refresh(s, r); return s; }
         public static void Refresh(BbhDkgKgc[] s, Rng r) { foreach (var x in s) { x.gamma = r.Zp(); for (int l = 0; l < x.k; l++) x.a[l] = r.Zp(); } }
-        public static void Deliver(BbhDkgKgc[] s) { foreach (var i in s) foreach (var j in s) i.inShare[j.id - 1] = j.outShare[i.id - 1]; }
+        public static void Deliver(BbhDkgKgc[] s) { foreach (var x in s) x.Serialize(); foreach (var x in s) if (!x.Receive(s)) throw new Exception("DKG message"); }
         public static Bbh Adopt(Params pp, BbhDkgKgc[] s)
         {
             var b = new Bbh(pp, s[0].cfg, s[0].n, s[0].k) { g1 = s[0].g1sum, g1h = s[0].g2sum, h1 = s[0].h1sum, h1h = s[0].h2sum, q1 = s[0].q1, q2 = s[0].q2 };

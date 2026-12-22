@@ -13,6 +13,7 @@ namespace TbibeBench
         public Emura(Params p, SigKey ica) { pp = p; this.ica = ica; }
 
         public void KeyGen(in Fr x0) { x = x0; O.E1f(ref Y1, pp.Tg, x); O.E2f(ref Y2, pp.Tgh, x); }
+        public void RebuildUserLevel1() => O.Tab1(TY1, Y1);
         public void Precompute() { TY1 = new Table1(Y1); LY2 = new Lines(Y2); }
 
         // u = H(ID) g1^y, sigma = Sign(u)

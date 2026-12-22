@@ -33,6 +33,7 @@ powershell -ExecutionPolicy Bypass -File scripts\run.ps1
 | `raw_timings.csv` | 每一次量測，單位 ns，含該輪的重建集合與是否發生垃圾回收 |
 | `summary.csv` | 各項中位數與四分位距；合併時間另分整數與非整數 Lagrange 係數兩類 |
 | `composites.csv` | 使用者取鑰、端到端、Setup 等由實測值相加的項目，不是網路實測 |
+| `break_even.csv` | 級別 2 與 w_i 查表的預計算成本、每次取鑰省下的時間、回本次數 |
 | `ratios.csv` | TB-IBE 對各對手的比值、95% 信賴區間與判定 |
 | `op_counts.csv` | 程式實際計數與公式 |
 | `consistency.csv` | 次數乘 microbench 與實測的差異、原生呼叫的開銷占比 |
@@ -41,7 +42,7 @@ powershell -ExecutionPolicy Bypass -File scripts\run.ps1
 | `environment.json`、`windows_info.json` | 軟硬體環境 |
 | `figures\`、`results_summary.md` | 圖與結果摘要 |
 
-`level` 是預計算級別：1 只預算全系統常數，2 再加上每個 KGC 的公開值。`config` 是 BBH 的四種 Type-3 配置。
+`level` 是預計算級別：1 只預算全系統常數，2 再加上每個 KGC 的公開值（TB-IBE 是 v_i 的 lines，BBH 是 e(g2, u_i)）。TB-IBE 的 w_i 查表另列，不屬於級別 2。`config` 是 BBH 的四種 Type-3 配置。
 
 ## 4. 程式結構
 
@@ -61,6 +62,8 @@ powershell -ExecutionPolicy Bypass -File scripts\run.ps1
 ## 5. 使用限制
 
 - 亂數（td、r、檢查用的隨機係數）事先由固定種子產生，不計入時間。這個程式只供量測，不可用來產生真正的金鑰。
+- 由種子產生的純量少於 2^254，不是在整個 Zp 上均勻分布，對計時沒有影響。
+- 參與者之間傳送的訊息都計入寫出與讀入，讀入含子群檢查。讀取公開參數，以及密文的寫出與讀入，三個方案都不併入總和；`deser_ct` 另列。
 - mcl 使用一般版乘法，不是固定時間版。
 - BBH 的批次檢查、先合併再檢查，以及 TB-IBE 的同類項目都是補充量測，不屬於原方案。
 
