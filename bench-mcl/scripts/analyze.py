@@ -231,7 +231,11 @@ def figures(d):
     def save(fig, name): fig.savefig(out / f"{name}.pdf"); fig.savefig(out / f"{name}.png", dpi=300); plt.close(fig)
     ms = lambda x: float(np.median(x)) / 1e6
 
-    TITLE = {1: "(a) System constants only", 2: "(b) Per-KGC values precomputed"}
+    TITLE = {1: "(a) Each user on their own device, once", 2: "(b) One device, repeated retrievals"}
+    (out / "captions.md").write_text("""Fig. 1. User key retrieval time against the threshold k, including deserialisation. (a) Each user retrieves a key once on their own device; only system constants are precomputed, and TB-IBE checks the k commitments of the KGCs used. The dashed line omits these checks, as when the same KGCs were checked before. (b) One device retrieves keys repeatedly; the values of every KGC are precomputed and the commitments were checked before, and neither one-off cost is included.
+
+Fig. 2. Cumulative computation of all parties against the number of users, set-up included. (a) Each user retrieves a key once on their own device and, in TB-IBE, checks k commitments. (b) One device retrieves the keys of all users; the one-off cost adds the precomputation for all n KGCs and, in TB-IBE, n commitment checks. Reading published parameters is not included.
+""", encoding="utf-8")
     def panels(draw, name, ylabel):
         """Both precomputation levels side by side on one scale."""
         fig, axes = plt.subplots(1, 2, figsize=(7.16, 2.9), sharey=True, layout="constrained")
@@ -241,16 +245,18 @@ def figures(d):
     def fig1(ax, level):
         for lab, f, mk, ls, col in (("TB-IBE, with k commitment checks", lambda n, k: tb_user(d, n, k, level, "5a"), "o", "-", "k"), ("TB-IBE, same KGCs checked before", lambda n, k: tb_user(d, n, k, level, "5b"), "s", "--", "k"),
                                     ("BBH, configuration C", lambda n, k: bbh_user(d, "C", n, k, level), "^", "-.", grey), ("BBH, configuration D", lambda n, k: bbh_user(d, "D", n, k, level), "v", ":", grey)):
+            if level == 2 and lab.endswith("commitment checks"): continue      # on a reused device the commitments were checked before
             pts = sorted((k, ms(f(n, k))) for n, k in NK); ax.plot([p[0] for p in pts], [p[1] for p in pts], ls=ls, color=col); ax.plot([], [], marker=mk, ls=ls, color=col, label=lab)
             ax.plot([k for n, k in inner], [ms(f(n, k)) for n, k in inner], mk, color=col); ax.plot([k for n, k in full], [ms(f(n, k)) for n, k in full], mk, mfc="white", mec=col)
         ax.axhline(ms(e17_user(d, True)), color="0.6", ls=(0, (6, 2)), lw=0.8, label="E-17, with key check"); ax.axhline(ms(e17_user(d, False)), color="0.6", ls=(0, (1, 1)), lw=0.8, label="E-17, no key check")
         ax.set(xlabel="Threshold k  (filled: n > k, open: n = k)", xticks=[2, 3, 4, 5, 7, 10]); ax.set_ylim(bottom=0)
 
     def fig2(ax, level, n=5, k=3):
-        """Every user retrieves one key and checks the k commitments used (5a). Level 2 assumes one device that serves all users, so its precomputation is paid once and added to the set-up."""
+        """Level 1: every user retrieves one key on their own device and checks the k commitments used (5a).
+        Level 2: one device serves all users, so the precomputation and the check of all n commitments (5b) are paid once."""
         N = np.unique(np.round(np.logspace(0, 4, 41)).astype(int)); s = lambda *x: sum(ms(v) for v in x); pre = lambda sc, c="-": ms(d(sc, "precompute", "anyone", c, 2, n, k)) if level == 2 else 0
-        tb = lambda b: s(ica(d, n, k), tb_user(d, n, k, level, b)) + k * ms(kgc(d, "TBIBE")); tb0 = ms(setup_total(d, "TBIBE", n, k)) + pre("TBIBE")
-        curves = [("TB-IBE", tb0, tb("5a"), "-", "k")] + [(f"BBH, configuration {c}", ms(setup_total(d, "BBH", n, k, c)) + pre("BBH", c), ms(bbh_user(d, c, n, k, level)) + k * ms(kgc(d, "BBH", c)), ls, grey) for c, ls in (("C", "-."), ("D", ":"))]
+        tb = lambda b: s(ica(d, n, k), tb_user(d, n, k, level, b)) + k * ms(kgc(d, "TBIBE")); tb0 = ms(setup_total(d, "TBIBE", n, k)) + pre("TBIBE") + (ms(d("TBIBE", "binding_5b", "verifier", n=n, k=k)) if level == 2 else 0)
+        curves = [("TB-IBE", tb0, tb("5a" if level == 1 else "5b"), "-", "k")] + [(f"BBH, configuration {c}", ms(setup_total(d, "BBH", n, k, c)) + pre("BBH", c), ms(bbh_user(d, c, n, k, level)) + k * ms(kgc(d, "BBH", c)), ls, grey) for c, ls in (("C", "-."), ("D", ":"))]
         curves.append(("E-17, no key check", ms(d("E17", "setup", "KGC")), s(ica(d), kgc(d, "E17"), e17_user(d, False)), (0, (6, 2)), "0.6"))
         for lab, a, b, ls, col in curves: ax.plot(N, (a + b * N) / 1e3, ls=ls, color=col, label=lab)
         ax.set(xscale="log", yscale="log", xlabel=f"Number of users, (n,k) = ({n},{k})"); ax.set_xticks([1, 10, 100, 1000, 10000], ["1", "10", "100", "1k", "10k"])
