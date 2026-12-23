@@ -1,6 +1,6 @@
 # bench-mcl：TB-IBE、E-17、BBH 的新 benchmark
 
-這個資料夾是重新寫的，不使用也不覆蓋 repo 裡原有的程式與數據。三個方案都用同一個函式庫實作：C#（.NET 8）呼叫 mcl v4.49，曲線是 BLS12-381；簽章用 libsodium 的 Ed25519。
+這個資料夾是重新寫的。三個方案都用同一個函式庫實作：C#（.NET 8）呼叫 mcl v4.49，曲線是 BLS12-381；簽章用 libsodium 的 Ed25519。
 
 ## 1. 準備（Windows）
 
