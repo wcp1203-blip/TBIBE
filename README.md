@@ -8,4 +8,4 @@
 
 程式、執行方式與輸出說明都在 [bench-mcl](bench-mcl/README.md)。
 
-原先以 Python 與 `py_ecc` 寫的版本已移除，可在 commit `3fa6c6d` 找回。根目錄其他的 `.md` 與 `benchmark_results.json` 是舊版留下的文件與數據，不適用於目前的程式。
+原先以 Python 與 `py_ecc` 寫的版本、文件與數據已移除，可在 commit `3fa6c6d` 找回。舊數據不適用於目前的程式。
