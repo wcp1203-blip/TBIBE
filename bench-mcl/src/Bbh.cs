@@ -39,7 +39,7 @@ namespace TbibeBench
         }
         bool H1in1 => cfg != 'B'; bool H1in2 => cfg != 'A';
 
-        /// <summary>Trusted dealer. a: polynomial with a[0] = alpha; beta, gamma: exponents of g2 and h1.</summary>
+        /// <summary>Trusted dealer, with exactly the outputs of Setup in the original: g1, g2, h1, SK_i and u_i. a: polynomial with a[0] = alpha; beta, gamma: exponents of g2 and h1.</summary>
         public void Setup(Fr[] a, in Fr beta, in Fr gamma)
         {
             MSK = a[0]; Fr s = default;
@@ -53,9 +53,9 @@ namespace TbibeBench
                 if (W0in1) O.E1(ref S1[i], q1, s); else O.E2(ref S2[i], q2, s);
                 if (Uin1) O.E1f(ref u1[i], pp.Tg, s); else O.E2f(ref u2[i], pp.Tgh, s);
             }
-            if (W0in1) O.ML10(ref K, q1, g1h); else O.ML10(ref K, g1, q2);
-            O.FE(ref K);
         }
+        /// <summary>e(g1, g2) for encryption. Not an output of Setup in the original; who encrypts computes it once from the public parameters.</summary>
+        public void ComputeK() { if (W0in1) O.ML10(ref K, q1, g1h); else O.ML10(ref K, g1, q2); O.FE(ref K); }
         /// <summary>Public values as every party holds them: affine points, tables, lines.</summary>
         public void Precompute()
         {
@@ -69,7 +69,7 @@ namespace TbibeBench
             }
             if (H1in1) { Tg1 = new Table1(g1); Th1 = new Table1(h1); }
             if (H1in2) { Tg1h = new Table2(g1h); Th1h = new Table2(h1h); }
-            TK = new TableT(K); RebuildLevel2();
+            ComputeK(); TK = new TableT(K); RebuildLevel2();
         }
         /// <summary>Level 2: e(g2, u_i) for every server.</summary>
         public void RebuildLevel2()
@@ -340,7 +340,6 @@ namespace TbibeBench
         {
             var b = new Bbh(pp, s[0].cfg, s[0].n, s[0].k) { g1 = s[0].g1sum, g1h = s[0].g2sum, h1 = s[0].h1sum, h1h = s[0].h2sum, q1 = s[0].q1, q2 = s[0].q2 };
             for (int i = 0; i < s.Length; i++) { b.u1[i] = s[i].u1; b.u2[i] = s[i].u2; b.S1[i] = s[i].S1; b.S2[i] = s[i].S2; mclBnFr_add(ref b.MSK, b.MSK, s[i].a[0]); }
-            GT t = default; if (b.W0in1) mclBn_millerLoop(ref t, b.q1, b.g1h); else mclBn_millerLoop(ref t, b.g1, b.q2); mclBn_finalExp(ref b.K, t);
             b.Precompute(); return b;
         }
     }

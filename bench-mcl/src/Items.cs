@@ -89,6 +89,8 @@ namespace TbibeBench
                 Fix("BBH", cf, "KGC", "issue", () => { b.Issue(ref sh, 1, f0.R.id, f0.R.rB[0]); return true; }, F("Zmul", 1, "E1f", f1, "E2f", f2, A, 2));
                 byte[] s0 = new byte[b.W0in1 ? 48 : 96], s1 = new byte[b.W1in1 ? 48 : 96]; BbhKey raw = default;
                 Fix("BBH", cf, "KGC", "ser_response", () => { if (b.W0in1) O.Ser(s0, raw.w0_1); else O.Ser(s0, raw.w0_2); if (b.W1in1) O.Ser(s1, raw.w1_1); else O.Ser(s1, raw.w1_2); return true; }, F(), () => b.Issue(ref raw, 1, f0.R.id, f0.R.rB[0]));
+                var own = new Bbh(pp, cf, f0.n, f0.k) { g1 = b.g1, g1h = b.g1h, q1 = b.q1, q2 = b.q2 };
+                Fix("BBH", cf, "owner", "precompute_pairing", () => { own.ComputeK(); return own.K.Equals(b.K); }, F("ML(1,0)", 1, "FE", 1), slow: true);
                 Fix("BBH", cf, "user", "precompute_level1", () => { b.RebuildUserLevel1(); return true; }, F(b.W1in1 ? "Tab2" : "Tab1", 1, "P", b.W0in1 ? 0 : 1), slow: true);
                 bool fIn1 = !b.W1in1;
                 // F needs g1 and h1 in one group; the share check also needs g2. The other copies serve encryption and decryption only.
@@ -179,7 +181,7 @@ namespace TbibeBench
                     }, F());
                     var su = new Bbh(pp, cf, n, k); var r = new Rng($"dealer/{cf}/{n}/{k}"); var a0 = new Fr[k]; Fr be = r.Zp(), ga = r.Zp(); for (int l = 0; l < k; l++) a0[l] = r.Zp();
                     (int e1f, int e2f, int e1, int e2) = cf switch { 'A' => (3, n + 1, n, 0), 'B' => (n + 1, 3, 0, n), 'C' => (n + 2, 3, 0, n), _ => (3, n + 2, n, 0) };
-                    Add("BBH", cf, 0, "dealer", "setup", () => { su.Setup(a0, be, ga); return true; }, F("E1f", e1f, "E2f", e2f, "E1", e1, "E2", e2, "Zmul", n * (k - 1), "ML(1,0)", 1, "FE", 1), slow: true);
+                    Add("BBH", cf, 0, "dealer", "setup", () => { su.Setup(a0, be, ga); return true; }, F("E1f", e1f, "E2f", e2f, "E1", e1, "E2", e2, "Zmul", n * (k - 1)), slow: true);
                     Add("BBH", cf, 0, "dealer", "key_delivery", () => b.DeliverKeys(), F(), slow: true);
                     Add("BBH", cf, 2, "anyone", "precompute", () => { b.RebuildLevel2(); return true; }, F(b.Uin1 ? "ML(0,1)" : "ML(1,0)", n, "FE", n), slow: true);
                 }

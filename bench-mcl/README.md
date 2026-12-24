@@ -63,7 +63,8 @@ powershell -ExecutionPolicy Bypass -File scripts\run.ps1
 
 - 亂數（td、r、檢查用的隨機係數）事先由固定種子產生，不計入時間。這個程式只供量測，不可用來產生真正的金鑰。
 - 由種子產生的純量少於 2^254，不是在整個 Zp 上均勻分布，對計時沒有影響。
-- 參與者之間傳送的訊息都計入寫出與讀入，讀入含子群檢查。BBH 的 Setup 含 dealer 把 SK_i 傳給各 KGC。
+- 參與者之間傳送的訊息都計入寫出與讀入，讀入含子群檢查。BBH 的 Setup 只算原文 Setup 輸出的值，另含 dealer 把 SK_i 傳給各 KGC。
+- BBH 加密用的 e(g1, g2) 不屬於原文的 Setup，由加密者自己算一次，另列為 `precompute_pairing`。
 - 讀取公開參數是每個使用者的一次性成本，三個方案都不併入取鑰與 Setup，由 `read_params_*` 另列，並另算「首次取鑰」：級別 1 取鑰，加上讀取系統常數與 k 個 KGC 的值。
 - 密文的寫出與讀入，三個方案都不併入加解密，讀入由 `deser_ct` 另列。
 - mcl 使用一般版乘法，不是固定時間版。
